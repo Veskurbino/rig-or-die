@@ -1,0 +1,8 @@
+node_modules
+.next
+.pglite
+out
+dist-pages
+.api-stash
+*.log
+.DS_Store
