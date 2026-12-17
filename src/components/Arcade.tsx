@@ -7,10 +7,22 @@ import DuelGame from "@/components/DuelGame";
 import KickGame from "@/components/KickGame";
 import PollGame from "@/components/PollGame";
 import { ArcadeAudio } from "@/game/audio";
-import { boardLabel, fetchBoard, submitScore, type Board, type BoardMode } from "@/game/leaderboard";
+import { boardLabel, fetchBoard, submitScore, type Board, type BoardMode, type BoardScore } from "@/game/leaderboard";
 import ShareScoreCard from "@/components/ShareScoreCard";
 import type { ScoreCardOutcome } from "@/game/scoreCard";
-import { EVENTS, type ChatLine, type ChatTone, type EventId, type ScoreBag } from "@/game/types";
+import { clampEventScore, CLEARED_FLOOR, depthLabel, formatMult, formatPts } from "@/game/luck";
+import {
+  emptyStats,
+  EVENTS,
+  scoreBag,
+  totalScore,
+  type CashOutOffer,
+  type ChatLine,
+  type ChatTone,
+  type EventId,
+  type LuckHud,
+  type RunStats,
+} from "@/game/types";
 
 type Mode = "run" | "practice";
 type Screen =
@@ -20,22 +32,20 @@ type Screen =
   | { id: "brief"; mode: Mode; eventIndex: number }
   | { id: "play"; mode: Mode; eventIndex: number }
   | { id: "tally"; mode: Mode; eventIndex: number; gained: number; detail: string }
-  | { id: "bust"; reason: string }
+  | { id: "eventBust"; mode: Mode; eventIndex: number; reason: string; rounds: number }
   | { id: "clear" };
 
-const EMPTY: ScoreBag = { wheel: 0, duel: 0, kick: 0, poll: 0 };
 const BRIEFS = [
-  "The prize wheel is live. Hold BRAKE or Space to feather the spin onto the gold KITTY WINS slice. A long hold is a hard brake, and chat screams.",
-  "Chat's favorite has the type edge and should win. Fire NERF FAVORITE, SNEAK HEAL, and FAKE CRIT during the hit flash. Calm-time rigs spike suspicion. Keys 1 2 3.",
-  "Read the card. Dead-center shots must miss. Wild misses must score. Trigger ONE gadget while the puck sits in the bright band. Keys 1 2 3.",
-  "Push Who really won? over 50%. Click a rival line to slip in bro or bipod so AutoMod deletes their vote. Click tainted fan posts before AutoMod nukes yours. P-B-D bots say Yo legend, but spam gets you caught.",
+  "Cup minimum is 3 rounds. Feather BRAKE or Space onto the gold KITTY WINS slice. After the cup, BANK POINTS or SPIN AGAIN. Later spins are faster, the gold slice is narrower, and a hard brake spikes suspicion.",
+  "Cup minimum is 3 matches. The favorite has the type edge and should win. During the hit flash, NERF FAVORITE, SNEAK HEAL, or FAKE CRIT. Keys 1 2 3. After the cup, BANK POINTS or call the NEXT CHALLENGER. A loss busts the pot.",
+  "Cup minimum is Level 2, with 3 kicks in a level. The countdown says RIG: MAKE IT A GOAL! or RIG: NO GOAL! BLOCK IT! Hit ONE gadget in the bright band. Keys 1 2 3. From Level 2 the order can flip on the last second. After the cup, BANK POINTS or take the NEXT LEVEL.",
+  "Cup minimum is 2 polls. Push Who really won? over 50%. Click a rival line to slip in bro or bipod so AutoMod deletes their vote. Click tainted fan posts before AutoMod nukes yours. P-B-D bots say Yo legend, but spam gets you caught. After the cup, BANK POINTS or open the NEXT POLL.",
 ];
 
 function pad(n: number) {
-  return String(Math.max(0, Math.round(n))).padStart(6, "0");
-}
-function sum(bag: ScoreBag) {
-  return bag.wheel + bag.duel + bag.kick + bag.poll;
+  const value = Math.max(0, Math.round(n));
+  if (value >= 1_000_000) return value.toLocaleString("en-US");
+  return String(value).padStart(6, "0");
 }
 
 export default function Arcade() {
@@ -44,9 +54,9 @@ export default function Arcade() {
   if (typeof window !== "undefined" && !audioRef.current) audioRef.current = new ArcadeAudio();
 
   const [screen, setScreen] = useState<Screen>({ id: "title" });
-  const [scores, setScores] = useState<ScoreBag>(EMPTY);
-  const scoresRef = useRef(scores);
-  scoresRef.current = scores;
+  const [stats, setStats] = useState<RunStats>(emptyStats);
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
   const susRef = useRef(0);
   const [suspicion, setSuspicion] = useState(0);
   const [shake, setShake] = useState(false);
@@ -68,10 +78,18 @@ export default function Arcade() {
   const [submitNote, setSubmitNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [scale, setScale] = useState(1);
+  const [luck, setLuck] = useState<LuckHud | null>(null);
+  const luckRef = useRef<LuckHud | null>(null);
+  const luckSnap = useRef<LuckHud | null>(null);
+  const [offer, setOffer] = useState<CashOutOffer | null>(null);
+  const offerRef = useRef<((choice: "bank" | "push") => void) | null>(null);
   const chatId = useRef(1);
   const ended = useRef(false);
+  const stepped = useRef(false);
   const screenRef = useRef(screen);
   screenRef.current = screen;
+  const chooseRef = useRef<(choice: "bank" | "push") => void>(() => undefined);
+  const goOnRef = useRef<() => void>(() => undefined);
 
   const loadBoard = useCallback(() => {
     void fetchBoard()
@@ -85,6 +103,45 @@ export default function Arcade() {
         setBoardError("BOARD OFFLINE");
       });
   }, []);
+
+  const dropOffer = useCallback(() => {
+    offerRef.current = null;
+    setOffer(null);
+  }, []);
+
+  const reportLuck = useCallback((hud: LuckHud) => {
+    luckRef.current = hud;
+    const prev = luckSnap.current;
+    if (
+      prev &&
+      prev.pot === hud.pot &&
+      prev.round === hud.round &&
+      prev.cleared === hud.cleared &&
+      prev.cupMinimum === hud.cupMinimum &&
+      prev.multiplier === hud.multiplier &&
+      prev.unitLabel === hud.unitLabel
+    ) {
+      return;
+    }
+    luckSnap.current = hud;
+    setLuck(hud);
+  }, []);
+
+  const askCashOut = useCallback((next: CashOutOffer) => {
+    return new Promise<"bank" | "push">((resolve) => {
+      offerRef.current = resolve;
+      setOffer(next);
+    });
+  }, []);
+
+  const choose = useCallback((choice: "bank" | "push") => {
+    const resolve = offerRef.current;
+    offerRef.current = null;
+    setOffer(null);
+    audioRef.current?.sfx("click");
+    resolve?.(choice);
+  }, []);
+  chooseRef.current = choose;
 
   useEffect(() => {
     loadBoard();
@@ -102,13 +159,19 @@ export default function Arcade() {
     el.dataset.event = "eventIndex" in screen ? EVENTS[screen.eventIndex].id : "";
     el.dataset.mode = "mode" in screen ? screen.mode : "";
     el.dataset.suspicion = susRef.current.toFixed(1);
-    el.dataset.score = String(sum(scoresRef.current));
+    el.dataset.score = String(totalScore(statsRef.current));
+    if (screen.id === "play" && luck) {
+      el.dataset.pot = String(luck.pot);
+      el.dataset.cup = luck.cleared >= luck.cupMinimum ? "cleared" : `${luck.cleared}/${luck.cupMinimum}`;
+      el.dataset.multiplier = luck.multiplier.toFixed(1);
+      el.dataset.luck = offer ? "decide" : "play";
+    }
     if (screen.id !== "play") {
-      for (const key of ["omega", "rot", "phase", "hot", "progress", "sweet", "share", "timer", "attacker", "slices", "target", "friction", "soft", "round", "kittyhp", "opphp", "directive", "kick", "bots", "cdnerf", "cdheal", "cdcrit"]) {
+      for (const key of ["omega", "rot", "phase", "hot", "progress", "sweet", "share", "timer", "attacker", "slices", "target", "friction", "soft", "round", "kittyhp", "opphp", "directive", "kick", "bots", "cdnerf", "cdheal", "cdcrit", "pot", "cup", "multiplier", "luck", "countdown", "fakeout"]) {
         delete el.dataset[key];
       }
     }
-  }, [screen, suspicion, scores]);
+  }, [screen, suspicion, stats, luck, offer]);
 
   useEffect(() => {
     if (screen.id !== "play") return;
@@ -117,6 +180,11 @@ export default function Arcade() {
       setSuspicion(susRef.current);
     }, 100);
     return () => window.clearInterval(id);
+  }, [screen.id]);
+
+  useEffect(() => {
+    if (screen.id === "play") return;
+    setToasts([]);
   }, [screen.id]);
 
   const pushChat = useCallback((name: string, text: string, tone: ChatTone = "chat") => {
@@ -128,11 +196,20 @@ export default function Arcade() {
     }
   }, []);
 
-  const bust = useCallback((reason: string) => {
+  const bustEvent = useCallback((reason: string, rounds?: number) => {
     if (ended.current) return;
+    const current = screenRef.current;
+    if (current.id !== "play") return;
     ended.current = true;
+    offerRef.current = null;
+    setOffer(null);
+    const eventId = EVENTS[current.eventIndex].id;
+    const cleared = Math.max(0, Math.round(rounds ?? luckRef.current?.cleared ?? 0));
+    const next = { ...statsRef.current, [eventId]: { score: 0, rounds: cleared, busted: true } };
+    statsRef.current = next;
+    setStats(next);
     audioRef.current?.sfx("bust");
-    setScreen({ id: "bust", reason });
+    setScreen({ id: "eventBust", mode: current.mode, eventIndex: current.eventIndex, reason, rounds: cleared });
   }, []);
 
   const addSuspicion = useCallback((amount: number, shout?: string) => {
@@ -149,37 +226,44 @@ export default function Arcade() {
       setSusShake(true);
       window.setTimeout(() => setSusShake(false), 280);
     }
-    if (susRef.current >= 100) bust("Chat hit 100% suspicion.");
-  }, [bust, pushChat]);
+    if (susRef.current >= 100) bustEvent("Chat hit 100% suspicion.");
+  }, [bustEvent, pushChat]);
 
   const onImpact = useCallback(() => {
     setShake(true);
     window.setTimeout(() => setShake(false), 180);
   }, []);
 
-  const onWin = useCallback((points: number, detail: string) => {
+  const onWin = useCallback((points: number, detail: string, rounds: number) => {
     if (ended.current) return;
     const current = screenRef.current;
     if (current.id !== "play") return;
     ended.current = true;
+    offerRef.current = null;
+    setOffer(null);
     const eventId = EVENTS[current.eventIndex].id;
-    const next = { ...scoresRef.current, [eventId]: scoresRef.current[eventId] + Math.round(points) };
-    scoresRef.current = next;
-    setScores(next);
+    const score = clampEventScore(points);
+    const next = { ...statsRef.current, [eventId]: { score, rounds: Math.max(0, Math.round(rounds)), busted: false } };
+    statsRef.current = next;
+    setStats(next);
     audioRef.current?.sfx("win");
-    setScreen({ id: "tally", mode: current.mode, eventIndex: current.eventIndex, gained: Math.round(points), detail });
+    setScreen({ id: "tally", mode: current.mode, eventIndex: current.eventIndex, gained: score, detail });
   }, []);
 
   function resetRun() {
-    const blank = { ...EMPTY };
-    scoresRef.current = blank;
-    setScores(blank);
+    const blank = emptyStats();
+    statsRef.current = blank;
+    setStats(blank);
     susRef.current = 0;
     setSuspicion(0);
     peakRef.current = 0;
     setPeakSuspicion(0);
     setChat([]);
     setSubmitNote("");
+    luckRef.current = null;
+    luckSnap.current = null;
+    setLuck(null);
+    dropOffer();
   }
 
   function openBrief(mode: Mode, eventIndex: number) {
@@ -187,6 +271,10 @@ export default function Arcade() {
     susRef.current = 0;
     setSuspicion(0);
     setChat([]);
+    luckRef.current = null;
+    luckSnap.current = null;
+    setLuck(null);
+    dropOffer();
     setScreen({ id: "brief", mode, eventIndex });
   }
 
@@ -216,6 +304,31 @@ export default function Arcade() {
     openBrief("run", current.eventIndex + 1);
   }
 
+  function goOn() {
+    const current = screenRef.current;
+    if (current.id !== "eventBust" || stepped.current) return;
+    stepped.current = true;
+    if (current.mode === "practice") {
+      setScreen({ id: "hub" });
+      return;
+    }
+    if (current.eventIndex >= EVENTS.length - 1) {
+      setScreen({ id: "clear" });
+      loadBoard();
+      return;
+    }
+    openBrief("run", current.eventIndex + 1);
+  }
+  goOnRef.current = goOn;
+
+  useEffect(() => {
+    if (screen.id !== "eventBust") return;
+    stepped.current = false;
+    if (screen.mode !== "run") return;
+    const timer = window.setTimeout(() => goOnRef.current(), 2400);
+    return () => window.clearTimeout(timer);
+  }, [screen]);
+
   async function submit(cleared: boolean) {
     const name = nickname.trim();
     if (!name) {
@@ -225,9 +338,26 @@ export default function Arcade() {
     setBusy(true);
     setSubmitNote("");
     try {
-      const bag = scoresRef.current;
-      const total = sum(bag);
-      const result = await submitScore({ nickname: name, total, events: bag, cleared });
+      const bag = statsRef.current;
+      const total = totalScore(bag);
+      const result = await submitScore({
+        nickname: name,
+        total,
+        events: scoreBag(bag),
+        rounds: {
+          wheel: bag.wheel.rounds,
+          duel: bag.duel.rounds,
+          kick: bag.kick.rounds,
+          poll: bag.poll.rounds,
+        },
+        busted: {
+          wheel: bag.wheel.busted,
+          duel: bag.duel.busted,
+          kick: bag.kick.busted,
+          poll: bag.poll.busted,
+        },
+        cleared,
+      });
       if (!result.ok) {
         setSubmitNote(result.error);
         return;
@@ -262,6 +392,16 @@ export default function Arcade() {
         setMuted(audioRef.current?.toggle() ?? false);
         return;
       }
+      if (offerRef.current && (event.key === "Enter" || event.key === "b" || event.key === "B")) {
+        event.preventDefault();
+        chooseRef.current("bank");
+        return;
+      }
+      if (offerRef.current && (event.key === "p" || event.key === "P")) {
+        event.preventDefault();
+        chooseRef.current("push");
+        return;
+      }
       if (cardOpenRef.current) return;
       const current = screenRef.current;
       if (current.id === "title" && (event.key === "Enter" || event.key === " ")) {
@@ -279,6 +419,9 @@ export default function Arcade() {
         if (target?.closest?.("[data-testid=share-score]")) return;
         event.preventDefault();
         continueRun();
+      } else if (current.id === "eventBust" && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        goOnRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -286,20 +429,24 @@ export default function Arcade() {
   }, []);
 
   const level = suspicion >= 70 ? "hot" : suspicion >= 40 ? "warm" : "";
-  const showMeter = screen.id === "play" || screen.id === "brief" || screen.id === "tally" || screen.id === "bust";
+  const showMeter = screen.id === "play" || screen.id === "brief" || screen.id === "tally" || screen.id === "eventBust";
   const eventIndex = "eventIndex" in screen ? screen.eventIndex : 0;
   const event = EVENTS[eventIndex];
   const kittyAnim: KittyAnim =
-    screen.id === "bust" ? "hurt" : screen.id === "clear" || screen.id === "tally" ? "sing" : screen.id === "brief" ? "perk" : screen.id === "hub" || screen.id === "practice" ? "look" : "idle";
-  const cardOutcome: ScoreCardOutcome = screen.id === "bust" ? "bust" : screen.id === "clear" ? "clear" : "event";
+    screen.id === "eventBust" ? "hurt" : screen.id === "clear" || screen.id === "tally" ? "sing" : screen.id === "brief" ? "perk" : screen.id === "hub" || screen.id === "practice" ? "look" : "idle";
+  const allBust = EVENTS.every((item) => stats[item.id].busted);
+  const anyBust = EVENTS.some((item) => stats[item.id].busted);
+  const cardOutcome: ScoreCardOutcome =
+    screen.id === "clear" && allBust ? "bust" : screen.id === "clear" && anyBust ? "mixed" : screen.id === "clear" ? "clear" : screen.id === "eventBust" ? "bust" : "event";
+  const runHeadline = allBust ? "BUSTED! RIGGED!" : anyBust ? "RUN COMPLETE" : "FULL CLEAR";
   const scoreCard = useMemo(() => ({
     nickname,
-    scores,
+    stats,
     peakSuspicion,
     finalSuspicion: suspicion,
     outcome: cardOutcome,
     eventName: event.name,
-  }), [nickname, scores, peakSuspicion, suspicion, cardOutcome, event.name]);
+  }), [nickname, stats, peakSuspicion, suspicion, cardOutcome, event.name]);
   const shareCard = (
     <ShareScoreCard
       card={scoreCard}
@@ -307,6 +454,8 @@ export default function Arcade() {
       onOpenChange={(open) => { cardOpenRef.current = open; }}
     />
   );
+  const fullClear = EVENTS.every((item) => !stats[item.id].busted && stats[item.id].score >= CLEARED_FLOOR);
+  const gameProps = { rootRef, audioRef, addSuspicion, pushChat, getSuspicion: () => susRef.current, onImpact, onWin, onBust: bustEvent, reportLuck, askCashOut };
 
   return (
     <div id="rig-root" ref={rootRef} className="cabinet" onPointerDown={() => audioRef.current?.unlock()}>
@@ -316,9 +465,9 @@ export default function Arcade() {
           <p className="tagline">CHAT IS WATCHING · KITTY RIGS</p>
         </div>
         <div className="top-actions">
-          <div className="scorebox">SCORE {pad(sum(scores))}</div>
+          <div className="scorebox">SCORE {pad(totalScore(stats))}</div>
           {(screen.id === "play" || screen.id === "brief") && (
-            <button type="button" className="ghost" data-testid="quit" onClick={() => setScreen({ id: "hub" })}>QUIT</button>
+            <button type="button" className="ghost" data-testid="quit" onClick={() => { dropOffer(); setScreen({ id: "hub" }); }}>QUIT</button>
           )}
           <button type="button" className="icon-btn" data-testid="mute" aria-pressed={muted} onClick={() => setMuted(audioRef.current?.toggle() ?? false)}>
             {muted ? "SFX OFF" : "SFX ON"}
@@ -338,7 +487,7 @@ export default function Arcade() {
             <KittySprite anim="idle" scale={scale} />
             <div className="stack">
               <p className="blink">PRESS START</p>
-              <p className="lede">Four live events. Kitty has to rig each one. If the rig fails, or chat suspicion hits 100%, she is busted.</p>
+              <p className="lede">Four live events. Clear the cup, bank the pot, or push your luck for a bigger multiplier. Bust an event and that pot hits 0. A Full Rig Run still plays the rest.</p>
               <button type="button" data-testid="start-btn" onClick={() => { audioRef.current?.unlock(); setScreen({ id: "hub" }); }}>START</button>
               {board?.scores[0] && <p className="legend">HIGH SCORE {board.scores[0].nickname} {pad(board.scores[0].total)}</p>}
             </div>
@@ -354,7 +503,7 @@ export default function Arcade() {
                 <button type="button" data-testid="practice" onClick={() => setScreen({ id: "practice" })}>PRACTICE</button>
                 <button type="button" className="ghost" data-testid="embed-open" onClick={openEmbed}>EMBED</button>
               </div>
-              <p className="lede">Full Rig Run plays all 4 events back to back. A clean finish lands on the global board. Keys 1 and 2.</p>
+              <p className="lede">Full Rig Run plays all 4 events. Bank every cup for a full clear. Bust a pot and that event scores 0, then the run continues. Keys 1 and 2.</p>
               <Leaderboard board={board} tab={boardTab} setTab={setBoardTab} label={boardLabel(boardMode)} note={boardError} />
             </div>
           </div>
@@ -381,7 +530,7 @@ export default function Arcade() {
               <p className="event-pill">{screen.mode === "run" ? `EVENT ${screen.eventIndex + 1}/4` : "PRACTICE"}</p>
               <h2>{event.name}</h2>
               <p>{BRIEFS[screen.eventIndex]}</p>
-              <p>Suspicion resets each event. A clean rig pays a bonus.</p>
+              <p>Suspicion resets each event and climbs if you keep pushing. A bust wipes only this pot.</p>
               <button type="button" data-testid="next-btn" onClick={() => { ended.current = false; setScreen({ id: "play", mode: screen.mode, eventIndex: screen.eventIndex }); }}>
                 START EVENT
               </button>
@@ -392,13 +541,14 @@ export default function Arcade() {
           <div className={`play-layout ${event.id === "poll" ? "poll-mode" : ""}`}>
             <div className="play-main">
               <p className="event-pill">{screen.mode === "run" ? `EVENT ${screen.eventIndex + 1}/4` : "PRACTICE"} · {event.name}</p>
-              {event.id === "wheel" && <WheelGame rootRef={rootRef} audioRef={audioRef} addSuspicion={addSuspicion} pushChat={pushChat} getSuspicion={() => susRef.current} onImpact={onImpact} onWin={onWin} onBust={bust} />}
-              {event.id === "duel" && <DuelGame rootRef={rootRef} audioRef={audioRef} addSuspicion={addSuspicion} pushChat={pushChat} getSuspicion={() => susRef.current} onImpact={onImpact} onWin={onWin} onBust={bust} />}
-              {event.id === "kick" && <KickGame rootRef={rootRef} audioRef={audioRef} addSuspicion={addSuspicion} pushChat={pushChat} getSuspicion={() => susRef.current} onImpact={onImpact} onWin={onWin} onBust={bust} />}
-              {event.id === "poll" && <PollGame rootRef={rootRef} audioRef={audioRef} addSuspicion={addSuspicion} pushChat={pushChat} getSuspicion={() => susRef.current} onImpact={onImpact} onWin={onWin} onBust={bust} />}
+              {luck && <LuckHudBar hud={luck} />}
+              {event.id === "wheel" && <WheelGame {...gameProps} />}
+              {event.id === "duel" && <DuelGame {...gameProps} />}
+              {event.id === "kick" && <KickGame {...gameProps} />}
+              {event.id === "poll" && <PollGame {...gameProps} />}
             </div>
             <aside className="side">
-              <KittySprite anim="look" scale={1} />
+              <KittySprite anim={kittyAnim === "hurt" ? "hurt" : "look"} scale={1} />
               <div className="chat-log" aria-live="polite">
                 {chat.map((line) => (
                   <div key={line.id} className={`chat-row ${line.tone}`}>
@@ -410,49 +560,63 @@ export default function Arcade() {
             </aside>
           </div>
         )}
+        {screen.id === "play" && offer && <LuckOverlay offer={offer} onChoose={choose} />}
         {screen.id === "tally" && (
           <div className="result-layout">
             <KittySprite anim="sing" scale={1} />
             <div className="stack">
-              <h2>{event.name} CLEARED</h2>
+              <h2>{event.name} BANKED</h2>
               <p>{screen.detail} +{pad(screen.gained)}</p>
-              <p>BANKED {pad(sum(scores))}</p>
-              <Breakdown bag={scores} />
+              <p>RUN TOTAL {pad(totalScore(stats))}</p>
+              <Breakdown stats={stats} />
               {shareCard}
               <button type="button" data-testid="next-btn" onClick={continueRun}>
-                {screen.mode === "run" && screen.eventIndex < 3 ? "NEXT EVENT" : screen.mode === "run" ? "FULL CLEAR" : "BACK TO HUB"}
+                {screen.mode === "run" && screen.eventIndex < 3 ? "NEXT EVENT" : screen.mode === "run" ? "FULL RESULTS" : "BACK TO HUB"}
               </button>
             </div>
           </div>
         )}
-        {screen.id === "bust" && (
-          <div className="result-layout bust">
+        {screen.id === "eventBust" && (
+          <div className="result-layout bust" data-testid="event-bust">
             <div className="bust-cast">
               <KittySprite anim="hurt" scale={scale} />
               <div className="walkway"><KittySprite anim="sad" scale={1} /></div>
             </div>
             <div className="stack">
-              <h2>BUSTED! RIGGED!</h2>
+              <h2 data-testid="bust-headline">0 PTS — BUSTED!</h2>
               <p>{screen.reason}</p>
-              <p>SCORE {pad(sum(scores))}</p>
-              {shareCard}
-              {sum(scores) > 0 && <ScoreForm nickname={nickname} setNickname={setNickname} busy={busy} note={submitNote} onSubmit={() => submit(false)} label={boardMode === "local" ? "SAVE LOCAL SCORE" : "LOG THIS SCORE"} />}
-              <button type="button" className="ghost" data-testid="back-hub" onClick={() => setScreen({ id: "hub" })}>BACK TO HUB</button>
+              <p>{event.name} · {depthLabel(event.id, screen.rounds)} · UNBANKED POT LOST</p>
+              {screen.mode === "run" && <p>RUN TOTAL {pad(totalScore(stats))} STAYS BANKED</p>}
+              {screen.mode === "run" && screen.eventIndex < 3 && <p>THE RUN CONTINUES</p>}
+              <Breakdown stats={stats} />
+              {screen.mode === "practice" && shareCard}
+              <button type="button" data-testid="next-btn" onClick={goOn}>
+                {screen.mode === "run" ? (screen.eventIndex < 3 ? "CONTINUE" : "FULL RESULTS") : "BACK TO HUB"}
+              </button>
             </div>
           </div>
         )}
         {screen.id === "clear" && (
           <div className="result-layout">
             <div className="clear-cast">
-              <div className="confetti" aria-hidden>{Array.from({ length: 12 }, (_, i) => <i key={i} style={{ left: `${i * 8}%`, animationDelay: `${i * 0.08}s` }} />)}</div>
-              <KittySprite anim="sing" scale={scale} />
+              {!allBust && <div className="confetti" aria-hidden>{Array.from({ length: 12 }, (_, i) => <i key={i} style={{ left: `${i * 8}%`, animationDelay: `${i * 0.08}s` }} />)}</div>}
+              <KittySprite anim={allBust ? "hurt" : "sing"} scale={scale} />
             </div>
             <div className="stack">
-              <h2>FULL CLEAR</h2>
-              <p>Kitty rigged the whole run. Total {pad(sum(scores))}.</p>
-              <Breakdown bag={scores} />
+              <h2 data-testid="run-headline">{runHeadline}</h2>
+              <p>{allBust ? "Every pot busted. Total 000000." : `Kitty finished the run. Total ${pad(totalScore(stats))}.`}</p>
+              <Breakdown stats={stats} />
               {shareCard}
-              <ScoreForm nickname={nickname} setNickname={setNickname} busy={busy} note={submitNote} onSubmit={() => submit(true)} label={boardMode === "local" ? "SAVE LOCAL SCORE" : "SUBMIT TO GLOBAL BOARD"} />
+              {totalScore(stats) > 0 && (
+                <ScoreForm
+                  nickname={nickname}
+                  setNickname={setNickname}
+                  busy={busy}
+                  note={submitNote}
+                  onSubmit={() => submit(fullClear)}
+                  label={boardMode === "local" ? "SAVE LOCAL SCORE" : fullClear ? "SUBMIT TO GLOBAL BOARD" : "LOG THIS SCORE"}
+                />
+              )}
               <button type="button" className="ghost" data-testid="back-hub" onClick={() => { setScreen({ id: "hub" }); loadBoard(); }}>BACK TO HUB</button>
               <Leaderboard board={board} tab={boardTab} setTab={setBoardTab} label={boardLabel(boardMode)} note={boardError} />
             </div>
@@ -480,11 +644,51 @@ export default function Arcade() {
   );
 }
 
-function Breakdown({ bag }: { bag: ScoreBag }) {
+function LuckHudBar({ hud }: { hud: LuckHud }) {
+  const cleared = hud.cleared >= hud.cupMinimum;
   return (
-    <p className="legend">
-      WHEEL {bag.wheel} · DUEL {bag.duel} · KICK {bag.kick} · POLL {bag.poll}
-    </p>
+    <div className="luck-hud" data-testid="luck-hud">
+      <span data-testid="luck-pot">POT {formatPts(hud.pot)}</span>
+      <span data-testid="luck-round">{hud.unitLabel} {hud.round}</span>
+      <span data-testid="luck-cup" className={cleared ? "cup-go" : ""}>{cleared ? "CUP CLEARED!" : `CUP: ${hud.cleared}/${hud.cupMinimum}`}</span>
+      <span data-testid="luck-mult">{formatMult(hud.multiplier)}</span>
+    </div>
+  );
+}
+
+function LuckOverlay({ offer, onChoose }: { offer: CashOutOffer; onChoose: (choice: "bank" | "push") => void }) {
+  return (
+    <div className="luck-overlay" data-testid="luck-overlay" role="dialog" aria-modal="true" aria-label="Cash out or risk it">
+      <div className="luck-card">
+        <p className="luck-kicker">CUP CLEARED!</p>
+        <h2>CASH OUT OR RISK IT</h2>
+        <p className="luck-pot" data-testid="luck-offer-pot">+{formatPts(offer.pot)} PTS</p>
+        <p className="legend">UNBANKED POT · {offer.unitLabel} {offer.cleared} CLEARED</p>
+        <button type="button" className="bank" data-testid="bank-points" onClick={() => onChoose("bank")}>
+          BANK POINTS (+{formatPts(offer.pot)} PTS)
+        </button>
+        <button type="button" className="risk" data-testid="push-luck" onClick={() => onChoose("push")}>
+          PUSH YOUR LUCK — {offer.riskLabel} (HARDER · {formatMult(offer.nextMultiplier)} MULTIPLIER)
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Breakdown({ stats }: { stats: RunStats }) {
+  return (
+    <ul className="breakdown" data-testid="run-breakdown">
+      {EVENTS.map((event) => {
+        const stat = stats[event.id];
+        return (
+          <li key={event.id}>
+            <b>{event.short}</b>
+            <span className={stat.busted ? "bust" : ""}>{stat.busted ? "BUSTED" : formatPts(stat.score)}</span>
+            <em>{depthLabel(event.id, stat.rounds)}</em>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -542,9 +746,12 @@ function Leaderboard({
             {board.scores.map((row, index) => (
               <tr key={`${row.nickname}-${row.createdAt}-${index}`}>
                 <td>{index + 1}</td>
-                <td>{row.nickname}</td>
+                <td>
+                  {row.nickname}
+                  <small className="depth-line">{boardDepth(row)}</small>
+                </td>
                 <td>{row.total}</td>
-                <td>{row.cleared ? "FULL" : "PART"}</td>
+                <td>{row.cleared ? "FULL" : row.total === 0 ? "BUST" : "PART"}</td>
               </tr>
             ))}
           </tbody>
@@ -552,13 +759,14 @@ function Leaderboard({
       )}
       {board && tab !== "all" && (
         <table>
-          <thead><tr><th>#</th><th>NAME</th><th>SCORE</th></tr></thead>
+          <thead><tr><th>#</th><th>NAME</th><th>SCORE</th><th>DEPTH</th></tr></thead>
           <tbody>
             {board.events[tab].map((row, index) => (
               <tr key={`${row.nickname}-${row.createdAt}-${index}`}>
                 <td>{index + 1}</td>
                 <td>{row.nickname}</td>
                 <td>{row.score}</td>
+                <td>{depthLabel(tab, row.rounds)}</td>
               </tr>
             ))}
           </tbody>
@@ -566,4 +774,16 @@ function Leaderboard({
       )}
     </section>
   );
+}
+
+function boardDepth(row: BoardScore) {
+  const parts: [EventId, number, number, boolean][] = [
+    ["wheel", row.wheel, row.wheelRounds, row.wheelBusted],
+    ["duel", row.duel, row.duelRounds, row.duelBusted],
+    ["kick", row.kick, row.kickRounds, row.kickBusted],
+    ["poll", row.poll, row.pollRounds, row.pollBusted],
+  ];
+  return parts
+    .map(([id, score, rounds, busted]) => (busted ? `${depthLabel(id, rounds)} BUSTED` : `${depthLabel(id, rounds)} ${score}`))
+    .join(" · ");
 }

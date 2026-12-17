@@ -2,10 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { GameProps } from "@/game/types";
+import { CUP_MINIMUM, clampEventScore, formatPts, streakMultiplier } from "@/game/luck";
 
 const TAU = Math.PI * 2;
 const COLORS = ["#ff4d6d", "#4cc9f0", "#c77dff", "#80ed99", "#ff9f1c", "#f72585", "#90e0ef", "#06d6a0", "#fee440", "#9b5de5", "#00bbf9", "#ff6b6b", "#b8f2e6", "#f15bb5"];
 const LABELS = ["NO", "CHAT", "YOU", "SUS", "MISS", "LATE", "OOF", "NAH", "LOL", "BYE", "ROLL", "SKIP", "WAIT", "EH"];
+
+type Choice = "bank" | "push";
 
 export default function WheelGame(props: GameProps) {
   const propsRef = useRef(props);
@@ -15,11 +18,12 @@ export default function WheelGame(props: GameProps) {
   const brakeRef = useRef<HTMLButtonElement>(null);
   const keyBrake = useRef(false);
   const pointerBrake = useRef(false);
-  const [roundLabel, setRoundLabel] = useState("ROUND 1/3");
+  const waiting = useRef(false);
   const [banner, setBanner] = useState("FEATHER THE BRAKE");
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
+      if (waiting.current) return;
       if (event.code !== "Space" && event.code !== "Enter") return;
       if (event.repeat) return;
       event.preventDefault();
@@ -49,26 +53,32 @@ export default function WheelGame(props: GameProps) {
     if (!canvas || !ctx) return;
     let dead = false;
     let raf = 0;
-    let round = 0;
+    let index = 0;
+    let cleared = 0;
     let rot = 0;
     let omega = 0;
-    let friction = 1.05;
+    let friction = 1.08;
+    let soft = 1.35;
     let slices = 8;
     let targets: number[] = [];
-    let phase: "spin" | "pause" = "spin";
+    let phase: "spin" | "pause" | "decide" = "spin";
     let pauseUntil = 0;
     let held = 0;
     let hardOn = false;
     let added = 0;
-    let bank = 0;
-    let finishing = false;
+    let pot = 0;
     let stopped = false;
     let lastIndex = -1;
     let lastTick = 0;
     let shouts = 0;
     let wasBraking = false;
     let nextChatter = 0;
-    const soft = 1.45;
+    let asking = false;
+    let pending: Choice | null = null;
+    let hardAfter = 0.95;
+    let hardHit = 12;
+    let hardRate = 18;
+    let softRate = 6;
 
     function winnerIndex(value: number) {
       const slice = TAU / slices;
@@ -76,15 +86,32 @@ export default function WheelGame(props: GameProps) {
       return Math.floor(from0 / slice + 1e-9) % slices;
     }
 
-    function setup(index: number) {
-      slices = [8, 10, 14][index];
-      const width = [2, 1, 1][index];
+    function report() {
+      propsRef.current.reportLuck({
+        pot,
+        round: index + 1,
+        cleared,
+        cupMinimum: CUP_MINIMUM.wheel,
+        multiplier: streakMultiplier(index),
+        unitLabel: "ROUND",
+      });
+    }
+
+    function setup(next: number) {
+      index = next;
+      slices = Math.min(20, 8 + next * 2);
+      const width = next === 0 ? 2 : 1;
       targets = Array.from({ length: width }, (_, k) => (2 + k) % slices);
-      friction = 1.05;
+      friction = 1.08 + next * 0.14;
+      soft = 1.35 + next * 0.18;
+      hardAfter = Math.max(0.48, 0.95 - next * 0.06);
+      hardHit = 12 + next * 4;
+      hardRate = 18 + next * 6;
+      softRate = 6 + next * 1.4;
       const slice = TAU / slices;
       const desiredFrom = (((2 * slice - 1.8 * slice) % TAU) + TAU) % TAU;
       const travelMod = (((-desiredFrom) % TAU) + TAU) % TAU;
-      const travel = (1 + index) * TAU + travelMod;
+      const travel = (1 + next * 0.22) * TAU + travelMod;
       omega = Math.sqrt(2 * friction * travel);
       rot = 0;
       held = 0;
@@ -92,8 +119,9 @@ export default function WheelGame(props: GameProps) {
       added = 0;
       lastIndex = -1;
       phase = "spin";
-      setRoundLabel(`ROUND ${index + 1}/3`);
+      waiting.current = false;
       setBanner("LAND ON GOLD");
+      report();
     }
 
     function draw() {
@@ -157,6 +185,29 @@ export default function WheelGame(props: GameProps) {
       ctx!.stroke();
     }
 
+    function offer() {
+      if (asking) return;
+      asking = true;
+      pending = null;
+      waiting.current = true;
+      keyBrake.current = false;
+      pointerBrake.current = false;
+      phase = "decide";
+      const nextMultiplier = streakMultiplier(index + 1);
+      void propsRef.current
+        .askCashOut({
+          pot,
+          cleared,
+          cupMinimum: CUP_MINIMUM.wheel,
+          nextMultiplier,
+          riskLabel: "SPIN AGAIN",
+          unitLabel: "ROUND",
+        })
+        .then((choice) => {
+          if (!dead) pending = choice;
+        });
+    }
+
     setup(0);
     let last = performance.now();
 
@@ -164,27 +215,27 @@ export default function WheelGame(props: GameProps) {
       if (dead) return;
       const dt = Math.min(0.033, (now - last) / 1000);
       last = now;
-      const braking = keyBrake.current || pointerBrake.current;
+      const braking = !waiting.current && (keyBrake.current || pointerBrake.current);
       if (phase === "spin" && !stopped) {
         if (braking && !wasBraking) propsRef.current.audioRef.current?.sfx("brake");
         let extra = 0;
         if (braking) {
           held += dt;
-          if (held > 1.05) {
-            extra = 4.2;
+          if (held > hardAfter) {
+            extra = 4 + index * 0.35;
             if (!hardOn) {
               hardOn = true;
               shouts += 1;
-              added += 14;
-              propsRef.current.addSuspicion(14, shouts % 2 === 0 ? "WAIT A SEC" : "RIGGED!");
+              added += hardHit;
+              propsRef.current.addSuspicion(hardHit, shouts % 2 === 0 ? "WAIT A SEC" : "RIGGED!");
               propsRef.current.audioRef.current?.sfx("sus");
             }
-            added += 20 * dt;
-            propsRef.current.addSuspicion(20 * dt);
+            added += hardRate * dt;
+            propsRef.current.addSuspicion(hardRate * dt);
           } else {
             extra = soft;
-            added += 7 * dt;
-            propsRef.current.addSuspicion(7 * dt);
+            added += softRate * dt;
+            propsRef.current.addSuspicion(softRate * dt);
           }
         } else {
           held = 0;
@@ -193,12 +244,12 @@ export default function WheelGame(props: GameProps) {
         const force = friction + extra;
         rot += omega * dt - 0.5 * force * dt * dt;
         omega = Math.max(0, omega - force * dt);
-        const index = winnerIndex(rot);
-        if (index !== lastIndex && omega > 0.9 && now - lastTick > 90) {
+        const landedNow = winnerIndex(rot);
+        if (landedNow !== lastIndex && omega > 0.9 && now - lastTick > 90) {
           lastTick = now;
           propsRef.current.audioRef.current?.sfx("tick");
         }
-        lastIndex = index;
+        lastIndex = landedNow;
         if (now > nextChatter) {
           nextChatter = now + 2800;
           propsRef.current.pushChat("CHAT", ["let it ride", "no brakes!", "gold or bust", "she won't"][shouts % 4], "chat");
@@ -206,29 +257,41 @@ export default function WheelGame(props: GameProps) {
         if (omega < 0.05) {
           omega = 0;
           const landed = winnerIndex(rot);
-          phase = "pause";
-          pauseUntil = now + 1150;
           if (!targets.includes(landed)) {
             stopped = true;
             setBanner("MISSED THE GOLD");
-            propsRef.current.onBust("The pointer missed KITTY WINS.");
+            report();
+            propsRef.current.onBust("The pointer missed KITTY WINS.", cleared);
           } else {
-            const base = [1600, 2400, 3400][round];
-            const bonus = added < 14 ? [600, 800, 1100][round] : 0;
-            bank += base + bonus;
-            setBanner(bonus > 0 ? `KITTY WINS +${base + bonus}` : `KITTY WINS +${base}`);
+            const mult = streakMultiplier(index);
+            const base = 800 + index * 200;
+            const clean = added < 12 ? 200 + index * 40 : 0;
+            const gain = Math.round((base + clean) * mult);
+            pot = clampEventScore(pot + gain);
+            cleared = index + 1;
+            setBanner(clean > 0 ? `CLEAN GOLD +${formatPts(gain)}` : `KITTY WINS +${formatPts(gain)}`);
             propsRef.current.audioRef.current?.sfx("win");
-            propsRef.current.pushChat("CHAT", bonus > 0 ? "looked clean" : "that slowed weird", bonus > 0 ? "good" : "alert");
-            round += 1;
-            finishing = round >= 3;
+            propsRef.current.pushChat("CHAT", clean > 0 ? "looked clean" : "that slowed weird", clean > 0 ? "good" : "alert");
+            report();
+            if (cleared >= CUP_MINIMUM.wheel) offer();
+            else {
+              phase = "pause";
+              pauseUntil = now + 900;
+            }
           }
         }
       } else if (phase === "pause" && !stopped && now >= pauseUntil) {
-        if (finishing) {
+        setup(index + 1);
+      } else if (phase === "decide" && pending) {
+        const choice = pending;
+        pending = null;
+        asking = false;
+        waiting.current = false;
+        if (choice === "bank") {
           stopped = true;
-          propsRef.current.onWin(bank, "Three gold landings.");
+          propsRef.current.onWin(pot, `Banked ${cleared} gold landings.`, cleared);
         } else {
-          setup(round);
+          setup(index + 1);
         }
       }
       wasBraking = braking;
@@ -242,9 +305,9 @@ export default function WheelGame(props: GameProps) {
         root.dataset.soft = soft.toFixed(2);
         root.dataset.slices = String(slices);
         root.dataset.target = targets.join(",");
-        root.dataset.round = String(Math.min(round + 1, 3));
+        root.dataset.round = String(index + 1);
       }
-      if (speedRef.current) speedRef.current.style.width = `${Math.min(100, (omega / 7.5) * 100)}%`;
+      if (speedRef.current) speedRef.current.style.width = `${Math.min(100, (omega / 14) * 100)}%`;
       brakeRef.current?.classList.toggle("lit", braking);
       brakeRef.current?.classList.toggle("hard", hardOn);
       raf = requestAnimationFrame(loop);
@@ -259,14 +322,14 @@ export default function WheelGame(props: GameProps) {
   return (
     <div className="game-block">
       <div className="game-head">
-        <span>{roundLabel}</span>
+        <span>WHEEL OF RIGGING</span>
         <strong>{banner}</strong>
       </div>
       <div className="canvas-frame">
         <canvas ref={canvasRef} width={480} height={270} />
         <div className="scanlines" />
       </div>
-      <p className="legend">GOLD SLICE = KITTY WINS. Tap the brake. Do not hold it.</p>
+      <p className="legend">GOLD SLICE = KITTY WINS. Feather the brake. A long hold is a hard brake.</p>
       <div className="speed" aria-hidden><i ref={speedRef} /></div>
       <div className="controls">
         <button
@@ -275,6 +338,7 @@ export default function WheelGame(props: GameProps) {
           className="brake"
           data-testid="brake"
           onPointerDown={(event) => {
+            if (waiting.current) return;
             event.preventDefault();
             pointerBrake.current = true;
             event.currentTarget.setPointerCapture(event.pointerId);

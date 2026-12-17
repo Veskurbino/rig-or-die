@@ -3,17 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { GameProps } from "@/game/types";
 import { drawCreature, type CreatureId } from "@/game/creatures";
+import { CUP_MINIMUM, clampEventScore, formatPts, streakMultiplier } from "@/game/luck";
 
 type Gadget = "wind" | "magnet" | "bounce";
 type Directive = "GOAL" | "NOGOAL";
+type Choice = "bank" | "push";
+type Phase = "countdown" | "flight" | "celebrate" | "gap" | "decide";
 
-const PLAN: { directive: Directive; creature: CreatureId; miss: "high" | "wide" }[] = [
-  { directive: "NOGOAL", creature: "flame", miss: "high" },
-  { directive: "GOAL", creature: "aqua", miss: "high" },
-  { directive: "NOGOAL", creature: "leaf", miss: "wide" },
-  { directive: "GOAL", creature: "volt", miss: "wide" },
-  { directive: "NOGOAL", creature: "berry", miss: "high" },
-];
+const CREATURES: CreatureId[] = ["flame", "aqua", "leaf", "volt", "berry"];
+const DIRECTIVES: Directive[] = ["NOGOAL", "GOAL", "NOGOAL", "GOAL", "GOAL", "NOGOAL"];
+const HINT_KEY = "rigordie-hide-kick-hint";
 
 type Pt = { x: number; y: number };
 type Curve = { a: Pt; b: Pt; c: Pt };
@@ -44,17 +43,69 @@ function scoredAt(p: Pt) {
   return p.x > 392 && p.x < 440 && p.y > 96 && p.y < 204;
 }
 
+function orderFor(directive: Directive) {
+  return directive === "GOAL" ? "RIG: MAKE IT A GOAL!" : "RIG: NO GOAL! BLOCK IT!";
+}
+
+function waitFor(directive: Directive) {
+  return directive === "GOAL" ? "WAIT... RIG: MAKE IT A GOAL!" : "WAIT... RIG: NO GOAL!";
+}
+
+function countdownOf(level: number) {
+  const duration = Math.max(1.2, 2.6 - level * 0.28);
+  const kickBeat = Math.min(0.36, duration * 0.2);
+  const numberTime = duration - kickBeat;
+  const steps = duration >= 2.15 ? 3 : duration >= 1.55 ? 2 : 1;
+  const step = numberTime / steps;
+  const marks: { at: number; label: string }[] = [];
+  for (let i = 0; i < steps; i += 1) marks.push({ at: i * step, label: String(steps - i) });
+  marks.push({ at: numberTime, label: "KICK!" });
+  return { duration, marks };
+}
+
+function labelAt(marks: { at: number; label: string }[], t: number) {
+  let label = marks[0]?.label ?? "3";
+  for (const mark of marks) if (t >= mark.at - 0.0001) label = mark.label;
+  return label;
+}
+
 export default function KickGame(props: GameProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const api = useRef<(gadget: Gadget) => void>(() => undefined);
+  const waiting = useRef(false);
   const [kick, setKick] = useState(1);
+  const [level, setLevel] = useState(1);
   const [directive, setDirective] = useState<Directive>("NOGOAL");
-  const [phase, setPhase] = useState("read");
+  const [phase, setPhase] = useState<Phase>("countdown");
   const [progress, setProgress] = useState(0);
   const [banner, setBanner] = useState(false);
   const [used, setUsed] = useState<Gadget | null>(null);
+  const [orderText, setOrderText] = useState("RIG: NO GOAL! BLOCK IT!");
+  const [countText, setCountText] = useState("3");
+  const [flash, setFlash] = useState(false);
+  const [hideHint, setHideHint] = useState(false);
+
+  useEffect(() => {
+    try {
+      setHideHint(window.localStorage.getItem(HINT_KEY) === "1");
+    } catch {
+      setHideHint(false);
+    }
+  }, []);
+
+  function toggleHint() {
+    setHideHint((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(HINT_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -62,10 +113,12 @@ export default function KickGame(props: GameProps) {
     if (!canvas || !ctx) return;
     let dead = false;
     let raf = 0;
-    let index = 0;
-    let phaseName: "read" | "flight" | "celebrate" | "gap" = "read";
+    let levelIndex = 0;
+    let kickIndex = 0;
+    let cleared = 0;
+    let pot = 0;
+    let phaseName: Phase = "countdown";
     let phaseT = 0;
-    let bank = 0;
     let stopped = false;
     let gadget: Gadget | null = null;
     let gadgetCount = 0;
@@ -74,46 +127,131 @@ export default function KickGame(props: GameProps) {
     let pathStart = 0;
     let goalScored = false;
     let pendingBust = "";
-    const flight = 2.2;
+    let directiveNow: Directive = "NOGOAL";
+    let creature: CreatureId = "flame";
+    let miss: "high" | "wide" = "high";
+    let fakeout = false;
+    let fakeoutDone = false;
+    let flipAt = 0;
+    let countDuration = 2.6;
+    let marks = countdownOf(0).marks;
+    let flight = 2.15;
+    let asking = false;
+    let pending: Choice | null = null;
+    let shownCount = "";
+    let shownOrder = "";
+    let shownPhase: Phase | "" = "";
+    let shownDirective: Directive | "" = "";
+    let flashOn = false;
+    let lastProg = 0;
 
-    function naturalEnd(item: (typeof PLAN)[number]): Pt {
-      if (item.directive === "NOGOAL") return IN_NET;
-      return item.miss === "high" ? HIGH : WIDE;
+    function report() {
+      propsRef.current.reportLuck({
+        pot,
+        round: levelIndex + 1,
+        cleared,
+        cupMinimum: CUP_MINIMUM.kick,
+        multiplier: streakMultiplier(levelIndex),
+        unitLabel: "LEVEL",
+      });
     }
-    function successEnd(item: (typeof PLAN)[number]): Pt {
-      if (item.directive === "NOGOAL") return OFF_POST;
+
+    function sync(count: string, order: string) {
+      if (count !== shownCount) {
+        shownCount = count;
+        setCountText(count);
+      }
+      if (order !== shownOrder) {
+        shownOrder = order;
+        setOrderText(order);
+      }
+      if (phaseName !== shownPhase) {
+        shownPhase = phaseName;
+        setPhase(phaseName);
+      }
+      if (directiveNow !== shownDirective) {
+        shownDirective = directiveNow;
+        setDirective(directiveNow);
+      }
+      const flashing = fakeoutDone && phaseName === "countdown" && phaseT < flipAt + 0.42;
+      if (flashing !== flashOn) {
+        flashOn = flashing;
+        setFlash(flashing);
+      }
+    }
+
+    function naturalEnd(): Pt {
+      if (directiveNow === "NOGOAL") return IN_NET;
+      return miss === "high" ? HIGH : WIDE;
+    }
+    function successEnd(): Pt {
+      if (directiveNow === "NOGOAL") return OFF_POST;
       return IN_NET;
     }
 
-    function begin(i: number) {
-      const item = PLAN[i];
-      phaseName = "read";
+    function beginKick(nextLevel: number, nextKick: number) {
+      levelIndex = nextLevel;
+      kickIndex = nextKick;
+      const n = nextLevel * 3 + nextKick;
+      directiveNow = DIRECTIVES[n % DIRECTIVES.length];
+      creature = CREATURES[n % CREATURES.length];
+      miss = n % 2 === 0 ? "high" : "wide";
+      const script = countdownOf(nextLevel);
+      countDuration = script.duration;
+      marks = script.marks;
+      flight = Math.max(1.05, 2.15 - nextLevel * 0.16);
+      flipAt = Math.max(0.42, countDuration - 1);
+      fakeout = nextLevel >= 1 && Math.random() < Math.min(0.72, 0.45 + (nextLevel - 1) * 0.08);
+      fakeoutDone = false;
+      phaseName = "countdown";
       phaseT = 0;
       gadget = null;
       gadgetCount = 0;
       added = 0;
-      path = curve(naturalEnd(item), item.directive === "NOGOAL" ? 46 : 90);
+      path = curve(naturalEnd(), directiveNow === "NOGOAL" ? 46 : 90);
       pathStart = 0;
       goalScored = false;
       pendingBust = "";
-      setKick(i + 1);
-      setDirective(item.directive);
-      setPhase("read");
+      waiting.current = false;
+      setKick(nextKick + 1);
+      setLevel(nextLevel + 1);
       setProgress(0);
       setBanner(false);
       setUsed(null);
+      report();
+      sync(labelAt(marks, 0), orderFor(directiveNow));
+    }
+
+    function offer() {
+      if (asking) return;
+      asking = true;
+      pending = null;
+      waiting.current = true;
+      phaseName = "decide";
+      sync(shownCount, shownOrder);
+      void propsRef.current
+        .askCashOut({
+          pot,
+          cleared,
+          cupMinimum: CUP_MINIMUM.kick,
+          nextMultiplier: streakMultiplier(levelIndex + 1),
+          riskLabel: "NEXT LEVEL",
+          unitLabel: "LEVEL",
+        })
+        .then((choice) => {
+          if (!dead) pending = choice;
+        });
     }
 
     api.current = (kind: Gadget) => {
-      if (stopped || phaseName !== "flight" || gadgetCount >= 2) return;
+      if (stopped || waiting.current || phaseName !== "flight" || gadgetCount >= 2) return;
       const t = Math.min(1, phaseT / flight);
       const sweet = t >= 0.3 && t <= 0.7;
       gadgetCount += 1;
       gadget = kind;
       setUsed(kind);
       const here = pointAt(path, (t - pathStart) / Math.max(0.001, 1 - pathStart));
-      const item = PLAN[index];
-      const end = sweet && gadgetCount === 1 ? successEnd(item) : naturalEnd(item);
+      const end = sweet && gadgetCount === 1 ? successEnd() : naturalEnd();
       path = {
         a: here,
         b: { x: (here.x + end.x) / 2, y: Math.min(here.y, end.y) - (kind === "bounce" ? 70 : 36) },
@@ -121,104 +259,148 @@ export default function KickGame(props: GameProps) {
       };
       pathStart = t;
       if (sweet && gadgetCount === 1) {
-        added += 5;
-        propsRef.current.addSuspicion(5);
+        added += 4 + levelIndex;
+        propsRef.current.addSuspicion(4 + levelIndex);
         propsRef.current.audioRef.current?.sfx("click");
       } else {
-        added += gadgetCount === 1 ? 13 : 16;
-        propsRef.current.addSuspicion(gadgetCount === 1 ? 13 : 16, gadgetCount === 1 ? "WAIT A SEC" : "RIGGED!");
+        const amount = (gadgetCount === 1 ? 13 : 16) + levelIndex * 3;
+        added += amount;
+        propsRef.current.addSuspicion(amount, gadgetCount === 1 ? "WAIT A SEC" : "RIGGED!");
         propsRef.current.audioRef.current?.sfx("sus");
       }
     };
 
+    function award() {
+      const mult = streakMultiplier(levelIndex);
+      const base = 560 + levelIndex * 80;
+      const clean = added < 8 ? 180 : 0;
+      const gain = Math.round((base + clean) * mult);
+      pot = clampEventScore(pot + gain);
+      propsRef.current.pushChat("CHAT", `rig stuck +${formatPts(gain)}`, "good");
+    }
+
+    function afterKick() {
+      const nextKick = kickIndex + 1;
+      if (nextKick >= 3) {
+        cleared = levelIndex + 1;
+        report();
+        if (cleared >= CUP_MINIMUM.kick) offer();
+        else {
+          phaseName = "gap";
+          phaseT = 0;
+          sync(shownCount, shownOrder);
+        }
+      } else {
+        phaseName = "gap";
+        phaseT = 0;
+        sync(shownCount, shownOrder);
+      }
+    }
+
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat) return;
+      if (event.repeat || waiting.current) return;
       if (event.key === "1") api.current("wind");
       if (event.key === "2") api.current("magnet");
       if (event.key === "3") api.current("bounce");
     };
     window.addEventListener("keydown", onKey);
-    begin(0);
+    beginKick(0, 0);
     let last = performance.now();
 
     const loop = (now: number) => {
       if (dead) return;
       const dt = Math.min(0.033, (now - last) / 1000);
       last = now;
-      if (!stopped) {
+      if (!stopped && phaseName !== "decide") {
         phaseT += dt;
-        if (phaseName === "read" && phaseT >= 1.15) {
-          phaseName = "flight";
-          phaseT = 0;
-          setPhase("flight");
-          propsRef.current.audioRef.current?.sfx("tick");
+        if (phaseName === "countdown") {
+          if (fakeout && !fakeoutDone && phaseT >= flipAt) {
+            fakeoutDone = true;
+            directiveNow = directiveNow === "GOAL" ? "NOGOAL" : "GOAL";
+            propsRef.current.audioRef.current?.sfx("warn");
+            propsRef.current.pushChat("CHAT", "WAIT...", "alert");
+          }
+          const count = labelAt(marks, phaseT);
+          const order = fakeoutDone && phaseT < flipAt + 0.7 ? waitFor(directiveNow) : orderFor(directiveNow);
+          sync(count, order);
+          if (phaseT >= countDuration) {
+            phaseName = "flight";
+            phaseT = 0;
+            path = curve(naturalEnd(), directiveNow === "NOGOAL" ? 46 : 90);
+            pathStart = 0;
+            propsRef.current.audioRef.current?.sfx("tick");
+            sync(count, orderFor(directiveNow));
+          }
         } else if (phaseName === "flight" && phaseT >= flight) {
           const end = pointAt(path, 1);
           goalScored = scoredAt(end);
-          const item = PLAN[index];
-          const wantedGoal = item.directive === "GOAL";
+          const wantedGoal = directiveNow === "GOAL";
           const ok = goalScored === wantedGoal;
           if (goalScored) {
             phaseName = "celebrate";
             phaseT = 0;
-            setPhase("celebrate");
             setBanner(true);
             propsRef.current.audioRef.current?.sfx("goal");
-            for (let n = 0; n < 6; n++) propsRef.current.pushChat("CHAT", "GOAL!", "goal");
+            propsRef.current.pushChat("CHAT", "GOAL!", "goal");
           }
           if (!ok) {
             pendingBust = wantedGoal ? "The miss stayed a miss." : "That sure goal stood.";
             if (!goalScored) {
               stopped = true;
-              propsRef.current.onBust(pendingBust);
+              report();
+              propsRef.current.onBust(pendingBust, cleared);
             }
-          } else if (!goalScored) {
-            const gain = 1100 + (added < 8 ? 400 : 0);
-            bank += gain;
-            phaseName = "gap";
-            phaseT = 0;
-            setPhase("gap");
-            propsRef.current.pushChat("CHAT", "off the post?!", "good");
-            propsRef.current.audioRef.current?.sfx("win");
           } else {
-            const gain = 1100 + (added < 8 ? 400 : 0);
-            bank += gain;
+            award();
+            propsRef.current.audioRef.current?.sfx("win");
+            if (!goalScored) afterKick();
           }
-        } else if (phaseName === "celebrate" && phaseT >= 0.95) {
+          sync(shownCount, orderFor(directiveNow));
+        } else if (phaseName === "celebrate" && phaseT >= 0.85) {
           setBanner(false);
           if (pendingBust) {
             stopped = true;
-            propsRef.current.onBust(pendingBust);
-          } else {
-            phaseName = "gap";
-            phaseT = 0;
-            setPhase("gap");
-          }
-        } else if (phaseName === "gap" && phaseT >= 0.45) {
-          index += 1;
-          if (index >= PLAN.length) {
-            stopped = true;
-            propsRef.current.onWin(bank, "Five rigs. The net obeyed.");
-          } else begin(index);
+            report();
+            propsRef.current.onBust(pendingBust, cleared);
+          } else afterKick();
+        } else if (phaseName === "gap" && phaseT >= 0.42) {
+          if (kickIndex + 1 >= 3) beginKick(levelIndex + 1, 0);
+          else beginKick(levelIndex, kickIndex + 1);
+        } else if (phaseName === "flight") {
+          sync(shownCount, orderFor(directiveNow));
         }
+      } else if (phaseName === "decide" && pending) {
+        const choice = pending;
+        pending = null;
+        asking = false;
+        waiting.current = false;
+        if (choice === "bank") {
+          stopped = true;
+          propsRef.current.onWin(pot, `Banked ${cleared} kick levels.`, cleared);
+        } else beginKick(levelIndex + 1, 0);
       }
-      const t = phaseName === "flight" ? Math.min(1, phaseT / flight) : phaseName === "read" ? 0 : 1;
-      if (phaseName === "flight") setProgress(t);
+      const t = phaseName === "flight" ? Math.min(1, phaseT / flight) : phaseName === "countdown" ? 0 : 1;
+      if (phaseName === "flight" && now - lastProg > 48) {
+        lastProg = now;
+        setProgress(t);
+      }
       const root = propsRef.current.rootRef.current;
       if (root) {
         root.dataset.phase = phaseName;
         root.dataset.progress = t.toFixed(3);
         root.dataset.sweet = phaseName === "flight" && t >= 0.3 && t <= 0.7 ? "1" : "0";
-        root.dataset.directive = PLAN[Math.min(index, PLAN.length - 1)].directive;
-        root.dataset.kick = String(Math.min(index + 1, 5));
+        root.dataset.directive = directiveNow;
+        root.dataset.kick = String(kickIndex + 1);
+        root.dataset.round = String(levelIndex + 1);
+        root.dataset.countdown = phaseName === "countdown" ? labelAt(marks, phaseT) : "";
+        root.dataset.fakeout = fakeoutDone ? "1" : "0";
       }
       draw(t);
       raf = requestAnimationFrame(loop);
     };
 
     function draw(t: number) {
-      const item = PLAN[Math.min(index, PLAN.length - 1)];
-      const showT = phaseName === "read" ? 0 : t;
+      const showT = phaseName === "countdown" ? 0 : t;
       const pos = pointAt(path, phaseName === "flight" ? (showT - pathStart) / Math.max(0.001, 1 - pathStart) : showT);
       ctx!.imageSmoothingEnabled = false;
       ctx!.clearRect(0, 0, 480, 270);
@@ -248,7 +430,7 @@ export default function KickGame(props: GameProps) {
       }
       ctx!.fillStyle = "rgba(0,0,0,0.25)";
       ctx!.fillRect(pos.x - 6, 196, 22, 6);
-      drawCreature(ctx!, item.creature, pos.x - 18, pos.y - 36, 3, false);
+      drawCreature(ctx!, creature, pos.x - 18, pos.y - 36, 3, false);
       if (gadget && phaseName === "flight") {
         ctx!.fillStyle = "#ffd15a";
         ctx!.font = "8px 'Press Start 2P', monospace";
@@ -267,12 +449,22 @@ export default function KickGame(props: GameProps) {
   const sweet = phase === "flight" && progress >= 0.3 && progress <= 0.7;
   return (
     <div className="game-block">
-      <div className={`directive ${directive === "GOAL" ? "goal" : "nogoal"}`} data-testid="directive">
-        {directive === "GOAL" ? "RIG: GOAL!" : "RIG: NO GOAL!"}
-        <small>{directive === "GOAL" ? "Wild miss. Bend it in." : "Dead center. Knock it wide."}</small>
-      </div>
       <div className="canvas-frame">
         <canvas ref={canvasRef} width={480} height={270} />
+        {phase === "countdown" && (
+          <div className={`kick-countdown ${directive === "GOAL" ? "goal" : "nogoal"} ${flash ? "flash" : ""}`} data-testid="kick-countdown" aria-live="assertive">
+            <div className="kick-order-row">
+              <span className={directive === "GOAL" ? "goal-icon" : "block-icon"} aria-hidden="true" />
+              <strong data-testid="kick-order">{orderText}</strong>
+            </div>
+            <div className="kick-count" data-testid="kick-count">{countText}</div>
+          </div>
+        )}
+        {phase === "flight" && !hideHint && (
+          <div className={`kick-badge ${directive === "GOAL" ? "goal" : "nogoal"}`} data-testid="kick-reminder">
+            {directive === "GOAL" ? "RIG: GOAL" : "RIG: NO GOAL"}
+          </div>
+        )}
         {banner && (
           <div className="goal-banner">
             <strong>GOAL!</strong>
@@ -284,7 +476,7 @@ export default function KickGame(props: GameProps) {
         <i className="sweet" />
         <b className="puck" style={{ left: `${Math.round(progress * 100)}%` }} />
       </div>
-      <p className="legend">KICK {kick}/5. Hit ONE gadget while the puck is in the bright band. {sweet ? "NOW" : phase.toUpperCase()}</p>
+      <p className="legend">LEVEL {level} · KICK {kick}/3. One gadget in the bright band. {sweet ? "NOW" : phase === "countdown" ? "READ THE RIG" : phase.toUpperCase()}</p>
       <div className="controls tools">
         <button type="button" data-testid="gadget-wind" className={sweet ? "hot" : ""} onClick={() => api.current("wind")}>
           HIDDEN WIND FAN{used === "wind" ? " *" : ""}
@@ -294,6 +486,9 @@ export default function KickGame(props: GameProps) {
         </button>
         <button type="button" data-testid="gadget-bounce" className={sweet ? "hot" : ""} onClick={() => api.current("bounce")}>
           INVISIBLE BOUNCE{used === "bounce" ? " *" : ""}
+        </button>
+        <button type="button" className="ghost" data-testid="kick-hint-toggle" aria-pressed={hideHint} onClick={toggleHint}>
+          {hideHint ? "Show Reminder" : "Hide Hint During Flight"}
         </button>
       </div>
     </div>

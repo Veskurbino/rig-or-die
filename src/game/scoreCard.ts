@@ -1,11 +1,12 @@
 import { asset } from "@/game/basePath";
-import type { ScoreBag } from "@/game/types";
+import { depthLabel } from "@/game/luck";
+import type { EventId, RunStats } from "@/game/types";
 
-export type ScoreCardOutcome = "clear" | "event" | "bust";
+export type ScoreCardOutcome = "clear" | "mixed" | "event" | "bust";
 
 export type ScoreCardInput = {
   nickname: string;
-  scores: ScoreBag;
+  stats: RunStats;
   peakSuspicion: number;
   finalSuspicion: number;
   outcome: ScoreCardOutcome;
@@ -16,7 +17,7 @@ const W = 1080;
 const H = 600;
 const FONT = '"Press Start 2P", monospace';
 
-const ROWS: { key: keyof ScoreBag; label: string }[] = [
+const ROWS: { key: EventId; label: string }[] = [
   { key: "wheel", label: "Wheel of Rigging" },
   { key: "duel", label: "Monster Duels" },
   { key: "kick", label: "GOAL! Kick" },
@@ -91,7 +92,7 @@ export async function renderScoreCard(input: ScoreCardInput): Promise<Blob> {
   await document.fonts.ready;
 
   const name = cardName(input.nickname);
-  const total = input.scores.wheel + input.scores.duel + input.scores.kick + input.scores.poll;
+  const total = input.stats.wheel.score + input.stats.duel.score + input.stats.kick.score + input.stats.poll.score;
   const stamp = scoreStamp(input.outcome, input.peakSuspicion);
   const bust = input.outcome === "bust";
 
@@ -114,7 +115,7 @@ export async function renderScoreCard(input: ScoreCardInput): Promise<Blob> {
   ctx.font = font(fit(ctx, "RIG OR DIE", 32, 900));
   ctx.fillText("RIG OR DIE", W / 2, 54);
 
-  const headline = bust ? "BUSTED RUN" : input.outcome === "clear" ? "FULL RIG RUN" : input.eventName.toUpperCase();
+  const headline = bust ? "BUSTED RUN" : input.outcome === "mixed" ? "RUN COMPLETE" : input.outcome === "clear" ? "FULL RIG RUN" : input.eventName.toUpperCase();
   ctx.fillStyle = bust ? "#ff3d9a" : "#3df0ff";
   ctx.font = font(fit(ctx, headline, 14, 900));
   ctx.fillText(headline, W / 2, 98);
@@ -161,15 +162,20 @@ export async function renderScoreCard(input: ScoreCardInput): Promise<Blob> {
 
   ROWS.forEach((row, index) => {
     const y = 286 + index * 32;
+    const stat = input.stats[row.key];
     const active = input.outcome === "event" && row.label === input.eventName;
+    const depth = depthLabel(row.key, stat.rounds);
+    const value = stat.busted ? "BUSTED" : pad(stat.score);
     ctx.fillStyle = active ? "#ffd15a" : "#f6f1ff";
-    ctx.font = font(fit(ctx, row.label, 11, 320));
+    ctx.font = font(fit(ctx, row.label, 11, 280));
     ctx.textAlign = "left";
     ctx.fillText(row.label, 544, y);
     ctx.textAlign = "right";
     ctx.fillStyle = "#3df0ff";
     ctx.font = font(11);
-    ctx.fillText(pad(input.scores[row.key]), 1020, y);
+    ctx.fillText(depth, 900, y);
+    ctx.fillStyle = stat.busted ? "#ff3d9a" : "#ffd15a";
+    ctx.fillText(value, 1020, y);
   });
 
   const suspicion = `PEAK ${pct(input.peakSuspicion)}   FINAL ${pct(input.finalSuspicion)}`;

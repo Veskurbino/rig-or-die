@@ -129,6 +129,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 }
 
 .screen {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -452,6 +453,105 @@ button.hot { box-shadow: 4px 4px 0 var(--cyan); }
 }
 .footer-note { margin: 0; text-align: center; font-size: 8px; color: #b7a8d4; line-height: 1.6; }
 .event-pill { color: var(--pink); font-size: 8px; }
+.luck-hud { display: flex; flex-wrap: wrap; gap: 6px; }
+.luck-hud span {
+  border: 2px solid var(--cyan);
+  background: #14081f;
+  color: var(--gold);
+  padding: 5px 6px;
+  font-size: 8px;
+  line-height: 1.4;
+}
+.luck-hud .cup-go { color: var(--avocado); border-color: var(--avocado); }
+.luck-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(7, 3, 15, 0.84);
+}
+.luck-card {
+  width: min(640px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  background: #14081f;
+  border: 4px solid var(--gold);
+  box-shadow: 8px 8px 0 var(--pink);
+}
+.luck-kicker { margin: 0; color: var(--avocado); font-size: 10px; }
+.luck-card h2 { margin: 0; color: var(--gold); font-size: clamp(14px, 2.4vw, 22px); line-height: 1.45; }
+.luck-pot { margin: 0; color: #fff6c2; font-size: clamp(18px, 4vw, 28px); line-height: 1.4; text-shadow: 3px 3px 0 #ff3d9a; }
+.luck-card button { width: 100%; text-align: left; font-size: 10px; line-height: 1.55; }
+.luck-card button.bank { background: var(--avocado); color: #06210f; }
+.luck-card button.risk { background: var(--pink); color: white; animation: riskpulse 0.7s steps(2) infinite; }
+@keyframes riskpulse { 50% { filter: brightness(1.25); } }
+.breakdown { list-style: none; width: min(100%, 460px); margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.breakdown li { display: grid; grid-template-columns: 72px 1fr auto; gap: 8px; align-items: center; background: #120818; padding: 6px; font-size: 8px; }
+.breakdown b { color: var(--cyan); }
+.breakdown .bust { color: var(--pink); }
+.breakdown em { color: var(--gold); font-style: normal; }
+.depth-line { display: block; margin-top: 4px; color: #b7a8d4; font-size: 8px; line-height: 1.5; }
+.kick-countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+  text-align: center;
+}
+.kick-countdown.goal { background: rgba(6, 40, 16, 0.9); box-shadow: inset 0 0 0 6px #ffd15a; }
+.kick-countdown.nogoal { background: rgba(48, 8, 6, 0.9); box-shadow: inset 0 0 0 6px #ff5a1f; }
+.kick-countdown.flash { animation: fakeout 0.28s steps(2) 2; }
+@keyframes fakeout {
+  50% { filter: brightness(2.2); background: #fff6c2; }
+}
+.kick-order-row { display: flex; align-items: center; justify-content: center; gap: 10px; max-width: 92%; }
+.kick-order-row strong { font-size: clamp(13px, 2.8vw, 22px); line-height: 1.45; text-shadow: 3px 3px 0 #14081f; }
+.kick-countdown.goal strong { color: #d8ff6a; }
+.kick-countdown.nogoal strong { color: #ffb088; }
+.kick-count { font-size: clamp(32px, 8vw, 64px); color: white; line-height: 1; text-shadow: 4px 4px 0 #14081f; }
+.goal-icon, .block-icon { position: relative; flex: none; }
+.goal-icon {
+  width: 34px;
+  height: 26px;
+  border: 3px solid #d8ff6a;
+  border-top: 7px solid #ffd15a;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 4px, rgba(216, 255, 106, 0.9) 4px 6px),
+    repeating-linear-gradient(transparent 0 4px, rgba(216, 255, 106, 0.9) 4px 6px);
+}
+.block-icon { width: 28px; height: 28px; }
+.block-icon::before, .block-icon::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 0;
+  width: 4px;
+  height: 28px;
+  background: #ff5a1f;
+}
+.block-icon::before { transform: rotate(45deg); }
+.block-icon::after { transform: rotate(-45deg); }
+.kick-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  padding: 6px 8px;
+  font-size: 10px;
+  line-height: 1.4;
+  background: #14081f;
+}
+.kick-badge.goal { color: #d8ff6a; box-shadow: inset 0 0 0 3px #ffd15a; }
+.kick-badge.nogoal { color: #ffb088; box-shadow: inset 0 0 0 3px #ff5a1f; }
 
 @media (max-width: 840px) {
   .title-layout, .hub-layout, .result-layout, .brief, .play-layout, .poll-grid { grid-template-columns: 1fr; }
@@ -467,5 +567,5 @@ button.hot { box-shadow: 4px 4px 0 var(--cyan); }
   .side .kitty-sprite { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bulbs i, .blink, .walkway, .confetti i, .goal-banner strong { animation: none; }
+  .bulbs i, .blink, .walkway, .confetti i, .goal-banner strong, .luck-card button.risk, .kick-countdown.flash { animation: none; }
 }

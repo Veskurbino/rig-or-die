@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/db";
+import { EVENT_SCORE_CAP, TOTAL_SCORE_CAP, validateScorePayload } from "@/game/luck";
+import type { EventId } from "@/game/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,9 +14,19 @@ type ScoreRow = {
   duel: number;
   kick: number;
   poll: number;
+  wheel_rounds: number;
+  duel_rounds: number;
+  kick_rounds: number;
+  poll_rounds: number;
+  wheel_busted: boolean;
+  duel_busted: boolean;
+  kick_busted: boolean;
+  poll_busted: boolean;
   cleared: boolean;
   created_at: string | Date;
 };
+
+const IDS: EventId[] = ["wheel", "duel", "kick", "poll"];
 
 const hits = new Map<string, number[]>();
 
@@ -73,8 +85,33 @@ function cleanNick(input: unknown): string | null {
 
 function cleanEvent(input: unknown): number | null {
   if (typeof input !== "number" || !Number.isInteger(input)) return null;
-  if (input < 0 || input > 20000) return null;
+  if (input < 0 || input > EVENT_SCORE_CAP) return null;
   return input;
+}
+
+function countBag(input: unknown, fallback: number): Record<EventId, number> | null {
+  if (input === undefined) return { wheel: fallback, duel: fallback, kick: fallback, poll: fallback };
+  if (!input || typeof input !== "object") return null;
+  const bag = input as Record<string, unknown>;
+  const out = {} as Record<EventId, number>;
+  for (const id of IDS) {
+    const value = bag[id];
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 99) return null;
+    out[id] = value;
+  }
+  return out;
+}
+
+function boolBag(input: unknown): Record<EventId, boolean> | null {
+  if (input === undefined) return { wheel: false, duel: false, kick: false, poll: false };
+  if (!input || typeof input !== "object") return null;
+  const bag = input as Record<string, unknown>;
+  const out = {} as Record<EventId, boolean>;
+  for (const id of IDS) {
+    if (typeof bag[id] !== "boolean") return null;
+    out[id] = bag[id] as boolean;
+  }
+  return out;
 }
 
 function stamp(value: string | Date): string {
@@ -90,6 +127,14 @@ function present(row: ScoreRow) {
     duel: Number(row.duel),
     kick: Number(row.kick),
     poll: Number(row.poll),
+    wheelRounds: Number(row.wheel_rounds ?? 0),
+    duelRounds: Number(row.duel_rounds ?? 0),
+    kickRounds: Number(row.kick_rounds ?? 0),
+    pollRounds: Number(row.poll_rounds ?? 0),
+    wheelBusted: Boolean(row.wheel_busted),
+    duelBusted: Boolean(row.duel_busted),
+    kickBusted: Boolean(row.kick_busted),
+    pollBusted: Boolean(row.poll_busted),
     cleared: Boolean(row.cleared),
     createdAt: stamp(row.created_at),
   };
@@ -98,29 +143,33 @@ function present(row: ScoreRow) {
 export async function GET() {
   try {
     const scores = await sql<ScoreRow>(
-      `select id, nickname, total, wheel, duel, kick, poll, cleared, created_at
+      `select id, nickname, total, wheel, duel, kick, poll,
+              wheel_rounds, duel_rounds, kick_rounds, poll_rounds,
+              wheel_busted, duel_busted, kick_busted, poll_busted,
+              cleared, created_at
        from scores
        order by total desc, created_at asc
        limit 10`,
     );
-    const mapEvent = (rows: { nickname: string; score: number; created_at: string | Date }[]) =>
+    const mapEvent = (rows: { nickname: string; score: number; rounds: number; created_at: string | Date }[]) =>
       rows.map((row) => ({
         nickname: row.nickname,
         score: Number(row.score),
+        rounds: Number(row.rounds ?? 0),
         createdAt: stamp(row.created_at),
       }));
     const [wheel, duel, kick, poll] = await Promise.all([
-      sql<{ nickname: string; score: number; created_at: string | Date }>(
-        `select nickname, wheel as score, created_at from scores where wheel > 0 order by wheel desc, created_at asc limit 5`,
+      sql<{ nickname: string; score: number; rounds: number; created_at: string | Date }>(
+        `select nickname, wheel as score, wheel_rounds as rounds, created_at from scores where wheel > 0 order by wheel desc, created_at asc limit 5`,
       ),
-      sql<{ nickname: string; score: number; created_at: string | Date }>(
-        `select nickname, duel as score, created_at from scores where duel > 0 order by duel desc, created_at asc limit 5`,
+      sql<{ nickname: string; score: number; rounds: number; created_at: string | Date }>(
+        `select nickname, duel as score, duel_rounds as rounds, created_at from scores where duel > 0 order by duel desc, created_at asc limit 5`,
       ),
-      sql<{ nickname: string; score: number; created_at: string | Date }>(
-        `select nickname, kick as score, created_at from scores where kick > 0 order by kick desc, created_at asc limit 5`,
+      sql<{ nickname: string; score: number; rounds: number; created_at: string | Date }>(
+        `select nickname, kick as score, kick_rounds as rounds, created_at from scores where kick > 0 order by kick desc, created_at asc limit 5`,
       ),
-      sql<{ nickname: string; score: number; created_at: string | Date }>(
-        `select nickname, poll as score, created_at from scores where poll > 0 order by poll desc, created_at asc limit 5`,
+      sql<{ nickname: string; score: number; rounds: number; created_at: string | Date }>(
+        `select nickname, poll as score, poll_rounds as rounds, created_at from scores where poll > 0 order by poll desc, created_at asc limit 5`,
       ),
     ]);
     const events = {
@@ -176,21 +225,27 @@ export async function POST(req: Request) {
   const duel = cleanEvent(bag.duel);
   const kick = cleanEvent(bag.kick);
   const poll = cleanEvent(bag.poll);
+  const rounds = countBag(record.rounds, 0);
+  const busted = boolBag(record.busted);
   const total =
-    typeof record.total === "number" && Number.isInteger(record.total) && record.total >= 0 && record.total <= 60000
+    typeof record.total === "number" && Number.isInteger(record.total) && record.total >= 0 && record.total <= TOTAL_SCORE_CAP
       ? record.total
       : null;
-  if (wheel === null || duel === null || kick === null || poll === null || total === null) {
-    return json({ error: "Score failed the arcade sanity check." }, { status: 400 });
-  }
-  if (total !== wheel + duel + kick + poll || total > 60000) {
+  if (wheel === null || duel === null || kick === null || poll === null || total === null || !rounds || !busted) {
     return json({ error: "Score failed the arcade sanity check." }, { status: 400 });
   }
   if (typeof record.cleared !== "boolean") {
     return json({ error: "Score failed the arcade sanity check." }, { status: 400 });
   }
-  if (record.cleared && (wheel < 500 || duel < 500 || kick < 500 || poll < 500)) {
-    return json({ error: "Score failed the arcade sanity check." }, { status: 400 });
+  const invalid = validateScorePayload({
+    total,
+    events: { wheel, duel, kick, poll },
+    rounds,
+    busted,
+    cleared: record.cleared,
+  });
+  if (invalid) {
+    return json({ error: invalid }, { status: 400 });
   }
 
   try {
@@ -206,10 +261,30 @@ export async function POST(req: Request) {
       );
     }
     const inserted = await sql<{ id: number }>(
-      `insert into scores (nickname, total, wheel, duel, kick, poll, cleared)
-       values ($1, $2, $3, $4, $5, $6, $7)
+      `insert into scores (
+         nickname, total, wheel, duel, kick, poll, cleared,
+         wheel_rounds, duel_rounds, kick_rounds, poll_rounds,
+         wheel_busted, duel_busted, kick_busted, poll_busted
+       )
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        returning id`,
-      [nickname, total, wheel, duel, kick, poll, record.cleared],
+      [
+        nickname,
+        total,
+        wheel,
+        duel,
+        kick,
+        poll,
+        record.cleared,
+        rounds.wheel,
+        rounds.duel,
+        rounds.kick,
+        rounds.poll,
+        busted.wheel,
+        busted.duel,
+        busted.kick,
+        busted.poll,
+      ],
     );
     await sql(
       `delete from scores
