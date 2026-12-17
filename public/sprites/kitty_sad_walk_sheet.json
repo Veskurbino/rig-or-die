@@ -1,0 +1,28 @@
+{
+ "image": "sprite_sheet.png",
+ "frame_width": 192,
+ "frame_height": 192,
+ "frame_count": 8,
+ "columns": 8,
+ "rows": 1,
+ "fps": 7.14,
+ "frame_duration_ms": 140,
+ "loop": true,
+ "feet_anchor": {
+  "x": 96,
+  "y": 186
+ },
+ "character_height_px": 152,
+ "facing": "right",
+ "background": "transparent",
+ "perk_up": {
+  "image": "perk_sheet.png",
+  "frame_count": 3,
+  "frames": "1 stop + look up, 2 happy hop, 3 turn to viewer with smile (lead-in to the singing sprite)"
+ },
+ "notes": "Slow, slightly sad walk (hands in pockets, head lowered). Same 1:1 pixel density as kitty_sing (192x192). Walk in place; move the sprite or scroll the background ~22-30 px/s at 1x for natural step speed. Frames: 1 contact R, 2 down, 3 passing, 4 up, 5 contact L, 6 down, 7 passing, 8 up.",
+ "higgsfield": {
+  "keyframe": "1d76f53d-cd30-4acd-8f8b-3fa86d7b33f6",
+  "alt_keyframe": "7a0bab15-b440-4f4e-a4a9-0ef30130bd4a"
+ }
+}

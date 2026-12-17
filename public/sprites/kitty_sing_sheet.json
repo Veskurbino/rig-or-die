@@ -1,0 +1,18 @@
+{
+  "image": "sprite_sheet.png",
+  "frame_width": 192,
+  "frame_height": 192,
+  "frame_count": 8,
+  "columns": 8,
+  "rows": 1,
+  "fps": 8.33,
+  "frame_duration_ms": 120,
+  "loop": true,
+  "feet_anchor": {
+    "x": 96,
+    "y": 186
+  },
+  "character_height_px": 152,
+  "background": "transparent",
+  "notes": "frame 1 = keyframe (concept 3). Bob pattern (px down) [0,1,2,1,0,1,2,1], upper body only, boots fixed."
+}
