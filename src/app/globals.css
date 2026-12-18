@@ -122,7 +122,13 @@ button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 }
 .sus-wrap.warm .sus-fill { background: var(--gold); }
 .sus-wrap.hot .sus-fill { background: var(--pink); }
+.sus-wrap.critical { border-color: var(--pink); animation: suswarn 0.45s steps(2) infinite; }
+.sus-wrap.critical .sus-fill { background: #ff2d55; }
+.sus-wrap.critical span { color: #fff6c2; }
 .sus-wrap.shake { animation: rumble 0.25s steps(2); }
+@keyframes suswarn {
+  50% { filter: brightness(1.45); box-shadow: 0 0 0 3px var(--gold); }
+}
 @keyframes rumble {
   25% { transform: translateX(-3px); }
   75% { transform: translateX(3px); }
@@ -487,6 +493,7 @@ button.hot { box-shadow: 4px 4px 0 var(--cyan); }
 .luck-pot { margin: 0; color: #fff6c2; font-size: clamp(18px, 4vw, 28px); line-height: 1.4; text-shadow: 3px 3px 0 #ff3d9a; }
 .luck-card button { width: 100%; text-align: left; font-size: 10px; line-height: 1.55; }
 .luck-card button.bank { background: var(--avocado); color: #06210f; }
+button[data-testid="play-again"] { background: var(--avocado); color: #06210f; font-size: 12px; padding: 12px 16px; }
 .luck-card button.risk { background: var(--pink); color: white; animation: riskpulse 0.7s steps(2) infinite; }
 @keyframes riskpulse { 50% { filter: brightness(1.25); } }
 .breakdown { list-style: none; width: min(100%, 460px); margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }

@@ -42,6 +42,7 @@ export type GameProps = {
   rootRef: RefObject<HTMLDivElement | null>;
   audioRef: RefObject<ArcadeAudio | null>;
   addSuspicion: (amount: number, shout?: string) => void;
+  coolSuspicion: (amount: number) => void;
   pushChat: (name: string, text: string, tone?: ChatTone) => void;
   getSuspicion: () => number;
   onImpact: () => void;

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { GameProps } from "@/game/types";
 import { drawCreature, type CreatureId } from "@/game/creatures";
+import { kickTune } from "@/game/balance";
 import { CUP_MINIMUM, clampEventScore, formatPts, streakMultiplier } from "@/game/luck";
 
 type Gadget = "wind" | "magnet" | "bounce";
@@ -52,7 +53,7 @@ function waitFor(directive: Directive) {
 }
 
 function countdownOf(level: number) {
-  const duration = Math.max(1.2, 2.6 - level * 0.28);
+  const duration = kickTune(level).countdown;
   const kickBeat = Math.min(0.36, duration * 0.2);
   const numberTime = duration - kickBeat;
   const steps = duration >= 2.15 ? 3 : duration >= 1.55 ? 2 : 1;
@@ -86,6 +87,7 @@ export default function KickGame(props: GameProps) {
   const [countText, setCountText] = useState("3");
   const [flash, setFlash] = useState(false);
   const [hideHint, setHideHint] = useState(false);
+  const [sweetBand, setSweetBand] = useState({ start: 0.2, end: 0.8 });
 
   useEffect(() => {
     try {
@@ -133,9 +135,15 @@ export default function KickGame(props: GameProps) {
     let fakeout = false;
     let fakeoutDone = false;
     let flipAt = 0;
-    let countDuration = 2.6;
+    let countDuration = kickTune(0).countdown;
     let marks = countdownOf(0).marks;
-    let flight = 2.15;
+    let flight = kickTune(0).flight;
+    let sweetStart = kickTune(0).sweetStart;
+    let sweetEnd = kickTune(0).sweetEnd;
+    let graceStart = kickTune(0).graceStart;
+    let graceEnd = kickTune(0).graceEnd;
+    let sweetSus = kickTune(0).sweetSus;
+    let missSus = kickTune(0).missSus;
     let asking = false;
     let pending: Choice | null = null;
     let shownCount = "";
@@ -196,12 +204,20 @@ export default function KickGame(props: GameProps) {
       directiveNow = DIRECTIVES[n % DIRECTIVES.length];
       creature = CREATURES[n % CREATURES.length];
       miss = n % 2 === 0 ? "high" : "wide";
+      const tune = kickTune(nextLevel);
       const script = countdownOf(nextLevel);
       countDuration = script.duration;
       marks = script.marks;
-      flight = Math.max(1.05, 2.15 - nextLevel * 0.16);
-      flipAt = Math.max(0.42, countDuration - 1);
-      fakeout = nextLevel >= 1 && Math.random() < Math.min(0.72, 0.45 + (nextLevel - 1) * 0.08);
+      flight = tune.flight;
+      sweetStart = tune.sweetStart;
+      sweetEnd = tune.sweetEnd;
+      graceStart = tune.graceStart;
+      graceEnd = tune.graceEnd;
+      sweetSus = tune.sweetSus;
+      missSus = tune.missSus;
+      setSweetBand({ start: sweetStart, end: sweetEnd });
+      flipAt = Math.max(0.42, countDuration - tune.fakeoutLead);
+      fakeout = tune.fakeoutChance > 0 && Math.random() < tune.fakeoutChance;
       fakeoutDone = false;
       phaseName = "countdown";
       phaseT = 0;
@@ -246,24 +262,30 @@ export default function KickGame(props: GameProps) {
     api.current = (kind: Gadget) => {
       if (stopped || waiting.current || phaseName !== "flight" || gadgetCount >= 2) return;
       const t = Math.min(1, phaseT / flight);
-      const sweet = t >= 0.3 && t <= 0.7;
+      const sweet = t >= sweetStart && t <= sweetEnd;
+      const grace = t >= graceStart && t <= graceEnd;
       gadgetCount += 1;
       gadget = kind;
       setUsed(kind);
       const here = pointAt(path, (t - pathStart) / Math.max(0.001, 1 - pathStart));
-      const end = sweet && gadgetCount === 1 ? successEnd() : naturalEnd();
+      const steered = gadgetCount === 1 && (sweet || (levelIndex < 2 && grace));
+      const end = steered ? successEnd() : naturalEnd();
       path = {
         a: here,
-        b: { x: (here.x + end.x) / 2, y: Math.min(here.y, end.y) - (kind === "bounce" ? 70 : 36) },
+        b: { x: (here.x + end.x) / 2, y: Math.min(here.y, end.y) - (kind === "bounce" ? 78 : 48) },
         c: end,
       };
       pathStart = t;
-      if (sweet && gadgetCount === 1) {
-        added += 4 + levelIndex;
-        propsRef.current.addSuspicion(4 + levelIndex);
+      if (steered && sweet) {
+        added += sweetSus;
+        propsRef.current.addSuspicion(sweetSus);
+        propsRef.current.audioRef.current?.sfx("click");
+      } else if (steered) {
+        added += sweetSus + 2;
+        propsRef.current.addSuspicion(sweetSus + 2);
         propsRef.current.audioRef.current?.sfx("click");
       } else {
-        const amount = (gadgetCount === 1 ? 13 : 16) + levelIndex * 3;
+        const amount = missSus + (gadgetCount === 1 ? 0 : 4);
         added += amount;
         propsRef.current.addSuspicion(amount, gadgetCount === 1 ? "WAIT A SEC" : "RIGGED!");
         propsRef.current.audioRef.current?.sfx("sus");
@@ -277,12 +299,15 @@ export default function KickGame(props: GameProps) {
       const gain = Math.round((base + clean) * mult);
       pot = clampEventScore(pot + gain);
       propsRef.current.pushChat("CHAT", `rig stuck +${formatPts(gain)}`, "good");
+      propsRef.current.coolSuspicion(levelIndex < 2 ? 3.5 : 1.6);
     }
 
     function afterKick() {
       const nextKick = kickIndex + 1;
       if (nextKick >= 3) {
         cleared = levelIndex + 1;
+        const cool = Math.max(10, propsRef.current.getSuspicion() * 0.36);
+        propsRef.current.coolSuspicion(cool);
         report();
         if (cleared >= CUP_MINIMUM.kick) offer();
         else {
@@ -388,12 +413,16 @@ export default function KickGame(props: GameProps) {
       if (root) {
         root.dataset.phase = phaseName;
         root.dataset.progress = t.toFixed(3);
-        root.dataset.sweet = phaseName === "flight" && t >= 0.3 && t <= 0.7 ? "1" : "0";
+        root.dataset.sweet = phaseName === "flight" && t >= sweetStart && t <= sweetEnd ? "1" : "0";
         root.dataset.directive = directiveNow;
         root.dataset.kick = String(kickIndex + 1);
         root.dataset.round = String(levelIndex + 1);
         root.dataset.countdown = phaseName === "countdown" ? labelAt(marks, phaseT) : "";
         root.dataset.fakeout = fakeoutDone ? "1" : "0";
+        root.dataset.flight = flight.toFixed(2);
+        root.dataset.sweetstart = sweetStart.toFixed(2);
+        root.dataset.sweetend = sweetEnd.toFixed(2);
+        root.dataset.fakechance = kickTune(levelIndex).fakeoutChance.toFixed(2);
       }
       draw(t);
       raf = requestAnimationFrame(loop);
@@ -430,6 +459,17 @@ export default function KickGame(props: GameProps) {
       }
       ctx!.fillStyle = "rgba(0,0,0,0.25)";
       ctx!.fillRect(pos.x - 6, 196, 22, 6);
+      if (phaseName === "flight") {
+        ctx!.strokeStyle = gadget ? "rgba(255, 209, 90, 0.85)" : "rgba(255,255,255,0.28)";
+        ctx!.lineWidth = 2;
+        ctx!.beginPath();
+        for (let step = 0; step <= 16; step += 1) {
+          const sample = pointAt(path, step / 16);
+          if (step === 0) ctx!.moveTo(sample.x, sample.y);
+          else ctx!.lineTo(sample.x, sample.y);
+        }
+        ctx!.stroke();
+      }
       drawCreature(ctx!, creature, pos.x - 18, pos.y - 36, 3, false);
       if (gadget && phaseName === "flight") {
         ctx!.fillStyle = "#ffd15a";
@@ -446,7 +486,7 @@ export default function KickGame(props: GameProps) {
     };
   }, []);
 
-  const sweet = phase === "flight" && progress >= 0.3 && progress <= 0.7;
+  const sweet = phase === "flight" && progress >= sweetBand.start && progress <= sweetBand.end;
   return (
     <div className="game-block">
       <div className="canvas-frame">
@@ -473,7 +513,7 @@ export default function KickGame(props: GameProps) {
         <div className="scanlines" />
       </div>
       <div className="timing" aria-hidden>
-        <i className="sweet" />
+        <i className="sweet" style={{ left: `${sweetBand.start * 100}%`, width: `${(sweetBand.end - sweetBand.start) * 100}%` }} />
         <b className="puck" style={{ left: `${Math.round(progress * 100)}%` }} />
       </div>
       <p className="legend">LEVEL {level} · KICK {kick}/3. One gadget in the bright band. {sweet ? "NOW" : phase === "countdown" ? "READ THE RIG" : phase.toUpperCase()}</p>

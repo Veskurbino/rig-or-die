@@ -10,6 +10,7 @@ import { ArcadeAudio } from "@/game/audio";
 import { boardLabel, fetchBoard, submitScore, type Board, type BoardMode, type BoardScore } from "@/game/leaderboard";
 import ShareScoreCard from "@/components/ShareScoreCard";
 import type { ScoreCardOutcome } from "@/game/scoreCard";
+import { cupBalanceSnapshot, SUSPICION_DECAY_PER_SEC, SUSPICION_WARN_AT } from "@/game/balance";
 import { clampEventScore, CLEARED_FLOOR, depthLabel, formatMult, formatPts } from "@/game/luck";
 import {
   emptyStats,
@@ -38,7 +39,7 @@ type Screen =
 const BRIEFS = [
   "Cup minimum is 3 rounds. Feather BRAKE or Space onto the gold KITTY WINS slice. After the cup, BANK POINTS or SPIN AGAIN. Later spins are faster, the gold slice is narrower, and a hard brake spikes suspicion.",
   "Cup minimum is 3 matches. The favorite has the type edge and should win. During the hit flash, NERF FAVORITE, SNEAK HEAL, or FAKE CRIT. Keys 1 2 3. After the cup, BANK POINTS or call the NEXT CHALLENGER. A loss busts the pot.",
-  "Cup minimum is Level 2, with 3 kicks in a level. The countdown says RIG: MAKE IT A GOAL! or RIG: NO GOAL! BLOCK IT! Hit ONE gadget in the bright band. Keys 1 2 3. From Level 2 the order can flip on the last second. After the cup, BANK POINTS or take the NEXT LEVEL.",
+  "Cup minimum is Level 2, with 3 kicks in a level. The countdown says RIG: MAKE IT A GOAL! or RIG: NO GOAL! BLOCK IT! Hit ONE gadget in the bright band. Keys 1 2 3. Level 1 has no fakeout. From Level 3 the order can flip, with a clear WAIT window. After the cup, BANK POINTS or take the NEXT LEVEL.",
   "Cup minimum is 2 polls. Push Who really won? over 50%. Click a rival line to slip in bro or bipod so AutoMod deletes their vote. Click tainted fan posts before AutoMod nukes yours. P-B-D bots say Yo legend, but spam gets you caught. After the cup, BANK POINTS or open the NEXT POLL.",
 ];
 
@@ -79,6 +80,8 @@ export default function Arcade() {
   const [busy, setBusy] = useState(false);
   const [scale, setScale] = useState(1);
   const [luck, setLuck] = useState<LuckHud | null>(null);
+  const [playNonce, setPlayNonce] = useState(0);
+  const warnArmed = useRef(true);
   const luckRef = useRef<LuckHud | null>(null);
   const luckSnap = useRef<LuckHud | null>(null);
   const [offer, setOffer] = useState<CashOutOffer | null>(null);
@@ -90,6 +93,7 @@ export default function Arcade() {
   screenRef.current = screen;
   const chooseRef = useRef<(choice: "bank" | "push") => void>(() => undefined);
   const goOnRef = useRef<() => void>(() => undefined);
+  const retryRef = useRef<() => void>(() => undefined);
 
   const loadBoard = useCallback(() => {
     void fetchBoard()
@@ -160,6 +164,15 @@ export default function Arcade() {
     el.dataset.mode = "mode" in screen ? screen.mode : "";
     el.dataset.suspicion = susRef.current.toFixed(1);
     el.dataset.score = String(totalScore(statsRef.current));
+    el.dataset.decay = SUSPICION_DECAY_PER_SEC.toFixed(2);
+    el.dataset.warnat = String(SUSPICION_WARN_AT);
+    if (screen.id === "play") {
+      const snap = cupBalanceSnapshot();
+      el.dataset.cupwheel = `${snap.wheel[0].width}/${snap.wheel[0].slices}`;
+      el.dataset.cupduel = `${snap.duel[0].kittyMax}/${snap.duel[0].oppDmg}`;
+      el.dataset.cupkick = `${snap.kick[0].countdown}/${snap.kick[0].flight}/${snap.kick[0].fakeoutChance}`;
+      el.dataset.cuppoll = `${snap.poll[0].duration}/${snap.poll[0].botVotes}`;
+    }
     if (screen.id === "play" && luck) {
       el.dataset.pot = String(luck.pot);
       el.dataset.cup = luck.cleared >= luck.cupMinimum ? "cleared" : `${luck.cleared}/${luck.cupMinimum}`;
@@ -167,7 +180,7 @@ export default function Arcade() {
       el.dataset.luck = offer ? "decide" : "play";
     }
     if (screen.id !== "play") {
-      for (const key of ["omega", "rot", "phase", "hot", "progress", "sweet", "share", "timer", "attacker", "slices", "target", "friction", "soft", "round", "kittyhp", "opphp", "directive", "kick", "bots", "cdnerf", "cdheal", "cdcrit", "pot", "cup", "multiplier", "luck", "countdown", "fakeout"]) {
+      for (const key of ["omega", "rot", "phase", "hot", "progress", "sweet", "share", "timer", "attacker", "slices", "target", "friction", "soft", "round", "kittyhp", "opphp", "directive", "kick", "bots", "cdnerf", "cdheal", "cdcrit", "pot", "cup", "multiplier", "luck", "countdown", "fakeout", "gold", "softrate", "hardafter", "forgive", "hotwin", "oppdmg", "kittymax", "flight", "sweetstart", "sweetend", "fakechance", "duration", "botvotes", "oppvote", "cupwheel", "cupduel", "cupkick", "cuppoll"]) {
         delete el.dataset[key];
       }
     }
@@ -176,7 +189,8 @@ export default function Arcade() {
   useEffect(() => {
     if (screen.id !== "play") return;
     const id = window.setInterval(() => {
-      susRef.current = Math.max(0, susRef.current - 0.085);
+      susRef.current = Math.max(0, susRef.current - SUSPICION_DECAY_PER_SEC / 10);
+      if (susRef.current < SUSPICION_WARN_AT - 8) warnArmed.current = true;
       setSuspicion(susRef.current);
     }, 100);
     return () => window.clearInterval(id);
@@ -226,8 +240,22 @@ export default function Arcade() {
       setSusShake(true);
       window.setTimeout(() => setSusShake(false), 280);
     }
+    if (susRef.current >= SUSPICION_WARN_AT && warnArmed.current) {
+      warnArmed.current = false;
+      pushChat("CHAT", "SUSPICION CRITICAL — BACK OFF", "alert");
+      audioRef.current?.sfx("warn");
+      setSusShake(true);
+      window.setTimeout(() => setSusShake(false), 280);
+    }
     if (susRef.current >= 100) bustEvent("Chat hit 100% suspicion.");
   }, [bustEvent, pushChat]);
+
+  const coolSuspicion = useCallback((amount: number) => {
+    if (ended.current || amount <= 0) return;
+    susRef.current = Math.max(0, susRef.current - amount);
+    if (susRef.current < SUSPICION_WARN_AT - 8) warnArmed.current = true;
+    setSuspicion(susRef.current);
+  }, []);
 
   const onImpact = useCallback(() => {
     setShake(true);
@@ -256,6 +284,7 @@ export default function Arcade() {
     setStats(blank);
     susRef.current = 0;
     setSuspicion(0);
+    warnArmed.current = true;
     peakRef.current = 0;
     setPeakSuspicion(0);
     setChat([]);
@@ -270,6 +299,7 @@ export default function Arcade() {
     ended.current = false;
     susRef.current = 0;
     setSuspicion(0);
+    warnArmed.current = true;
     setChat([]);
     luckRef.current = null;
     luckSnap.current = null;
@@ -303,6 +333,20 @@ export default function Arcade() {
     }
     openBrief("run", current.eventIndex + 1);
   }
+
+  function retryPractice() {
+    const current = screenRef.current;
+    if (current.id !== "tally" && current.id !== "eventBust") return;
+    if (current.mode !== "practice") return;
+    resetRun();
+    ended.current = false;
+    stepped.current = false;
+    setPlayNonce((value) => value + 1);
+    audioRef.current?.unlock();
+    audioRef.current?.sfx("click");
+    setScreen({ id: "play", mode: "practice", eventIndex: current.eventIndex });
+  }
+  retryRef.current = retryPractice;
 
   function goOn() {
     const current = screenRef.current;
@@ -413,7 +457,11 @@ export default function Arcade() {
       else if (current.id === "brief" && (event.key === "Enter" || event.key === " ")) {
         event.preventDefault();
         ended.current = false;
+        setPlayNonce((value) => value + 1);
         setScreen({ id: "play", mode: current.mode, eventIndex: current.eventIndex });
+      } else if ((current.id === "tally" || current.id === "eventBust") && current.mode === "practice" && (event.key === "r" || event.key === "R")) {
+        event.preventDefault();
+        retryRef.current();
       } else if (current.id === "tally" && (event.key === "Enter" || event.key === " ")) {
         const target = event.target as HTMLElement | null;
         if (target?.closest?.("[data-testid=share-score]")) return;
@@ -428,7 +476,7 @@ export default function Arcade() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const level = suspicion >= 70 ? "hot" : suspicion >= 40 ? "warm" : "";
+  const level = suspicion >= SUSPICION_WARN_AT ? "critical" : suspicion >= 70 ? "hot" : suspicion >= 40 ? "warm" : "";
   const showMeter = screen.id === "play" || screen.id === "brief" || screen.id === "tally" || screen.id === "eventBust";
   const eventIndex = "eventIndex" in screen ? screen.eventIndex : 0;
   const event = EVENTS[eventIndex];
@@ -455,7 +503,7 @@ export default function Arcade() {
     />
   );
   const fullClear = EVENTS.every((item) => !stats[item.id].busted && stats[item.id].score >= CLEARED_FLOOR);
-  const gameProps = { rootRef, audioRef, addSuspicion, pushChat, getSuspicion: () => susRef.current, onImpact, onWin, onBust: bustEvent, reportLuck, askCashOut };
+  const gameProps = { rootRef, audioRef, addSuspicion, coolSuspicion, pushChat, getSuspicion: () => susRef.current, onImpact, onWin, onBust: bustEvent, reportLuck, askCashOut };
 
   return (
     <div id="rig-root" ref={rootRef} className="cabinet" onPointerDown={() => audioRef.current?.unlock()}>
@@ -478,7 +526,7 @@ export default function Arcade() {
       {showMeter && (
         <div className={`sus-wrap ${level} ${susShake ? "shake" : ""}`} aria-label="Chat suspicion">
           <div className="sus-fill" style={{ width: `${suspicion}%` }} />
-          <span>CHAT SUSPICION {Math.floor(suspicion)}%</span>
+          <span>CHAT SUSPICION {Math.floor(suspicion)}%{suspicion >= SUSPICION_WARN_AT ? " · BACK OFF" : ""}</span>
         </div>
       )}
       <main className={`screen ${shake ? "shake-screen" : ""}`}>
@@ -531,7 +579,7 @@ export default function Arcade() {
               <h2>{event.name}</h2>
               <p>{BRIEFS[screen.eventIndex]}</p>
               <p>Suspicion resets each event and climbs if you keep pushing. A bust wipes only this pot.</p>
-              <button type="button" data-testid="next-btn" onClick={() => { ended.current = false; setScreen({ id: "play", mode: screen.mode, eventIndex: screen.eventIndex }); }}>
+              <button type="button" data-testid="next-btn" onClick={() => { ended.current = false; setPlayNonce((value) => value + 1); setScreen({ id: "play", mode: screen.mode, eventIndex: screen.eventIndex }); }}>
                 START EVENT
               </button>
             </div>
@@ -542,10 +590,10 @@ export default function Arcade() {
             <div className="play-main">
               <p className="event-pill">{screen.mode === "run" ? `EVENT ${screen.eventIndex + 1}/4` : "PRACTICE"} · {event.name}</p>
               {luck && <LuckHudBar hud={luck} />}
-              {event.id === "wheel" && <WheelGame {...gameProps} />}
-              {event.id === "duel" && <DuelGame {...gameProps} />}
-              {event.id === "kick" && <KickGame {...gameProps} />}
-              {event.id === "poll" && <PollGame {...gameProps} />}
+              {event.id === "wheel" && <WheelGame key={playNonce} {...gameProps} />}
+              {event.id === "duel" && <DuelGame key={playNonce} {...gameProps} />}
+              {event.id === "kick" && <KickGame key={playNonce} {...gameProps} />}
+              {event.id === "poll" && <PollGame key={playNonce} {...gameProps} />}
             </div>
             <aside className="side">
               <KittySprite anim={kittyAnim === "hurt" ? "hurt" : "look"} scale={1} />
@@ -570,9 +618,13 @@ export default function Arcade() {
               <p>RUN TOTAL {pad(totalScore(stats))}</p>
               <Breakdown stats={stats} />
               {shareCard}
-              <button type="button" data-testid="next-btn" onClick={continueRun}>
+              {screen.mode === "practice" && (
+                <button type="button" data-testid="play-again" onClick={retryPractice}>PLAY AGAIN</button>
+              )}
+              <button type="button" className={screen.mode === "practice" ? "ghost" : undefined} data-testid="next-btn" onClick={continueRun}>
                 {screen.mode === "run" && screen.eventIndex < 3 ? "NEXT EVENT" : screen.mode === "run" ? "FULL RESULTS" : "BACK TO HUB"}
               </button>
+              {screen.mode === "practice" && <p className="legend">Press R to retry this event.</p>}
             </div>
           </div>
         )}
@@ -590,9 +642,13 @@ export default function Arcade() {
               {screen.mode === "run" && screen.eventIndex < 3 && <p>THE RUN CONTINUES</p>}
               <Breakdown stats={stats} />
               {screen.mode === "practice" && shareCard}
-              <button type="button" data-testid="next-btn" onClick={goOn}>
+              {screen.mode === "practice" && (
+                <button type="button" data-testid="play-again" onClick={retryPractice}>PLAY AGAIN</button>
+              )}
+              <button type="button" className={screen.mode === "practice" ? "ghost" : undefined} data-testid="next-btn" onClick={goOn}>
                 {screen.mode === "run" ? (screen.eventIndex < 3 ? "CONTINUE" : "FULL RESULTS") : "BACK TO HUB"}
               </button>
+              {screen.mode === "practice" && <p className="legend">Press R to retry this event.</p>}
             </div>
           </div>
         )}
