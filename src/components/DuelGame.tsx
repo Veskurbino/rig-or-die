@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { GameProps } from "@/game/types";
 import { drawCreature, type CreatureId } from "@/game/creatures";
+import { duelTune, type DuelTune } from "@/game/balance";
 import { CUP_MINIMUM, clampEventScore, formatPts, streakMultiplier } from "@/game/luck";
 
 type Tool = "nerf" | "heal" | "crit";
@@ -19,25 +20,7 @@ const MATCHUPS: {
   { kitty: { id: "volt", name: "Volt Frog" }, opp: { id: "leaf", name: "Leaf Owl" }, edge: "LEAF grounds VOLT" },
 ];
 
-type Tune = {
-  kittyMax: number;
-  oppMax: number;
-  oppDmg: number;
-  oppNerfed: number;
-  kittyDmg: number;
-  kittyCrit: number;
-  heal: number;
-  windupOpp: number;
-  windupKitty: number;
-  hot: number;
-  recover: number;
-  offSus: number;
-  hotSus: number;
-  typeEdge: number;
-  cdNerf: number;
-  cdHeal: number;
-  cdCrit: number;
-};
+type Tune = DuelTune;
 
 type Hud = {
   kittyHp: number;
@@ -52,30 +35,7 @@ type Hud = {
 };
 
 function tuneFor(match: number): Tune {
-  const windupOpp = Math.max(0.24, 0.5 - match * 0.03);
-  const windupKitty = Math.max(0.3, 0.52 - match * 0.02);
-  const hot = Math.max(0.34, 0.72 - match * 0.045);
-  const recover = Math.max(0.16, 0.26 - match * 0.012);
-  const cycle = windupOpp + hot + recover + windupKitty + hot + recover;
-  return {
-    kittyMax: 150 + match * 8,
-    oppMax: 168 + match * 36,
-    oppDmg: 28 + match * 6,
-    oppNerfed: 10 + Math.floor(match * 1.5),
-    kittyDmg: 22 + match * 2,
-    kittyCrit: 62 + match * 6,
-    heal: 36 + match * 4,
-    windupOpp,
-    windupKitty,
-    hot,
-    recover,
-    offSus: 14 + match * 4,
-    hotSus: 2.5 + match * 0.35,
-    typeEdge: 1 + match * 0.15,
-    cdNerf: Math.max(0.45, cycle * 0.82),
-    cdHeal: Math.max(0.7, cycle * 0.95),
-    cdCrit: Math.max(0.5, cycle * 0.82),
-  };
+  return duelTune(match);
 }
 
 export default function DuelGame(props: GameProps) {
@@ -85,9 +45,9 @@ export default function DuelGame(props: GameProps) {
   const [edgeText, setEdgeText] = useState("");
   const [banner, setBanner] = useState("HIT FLASH = RIG WINDOW");
   const [hud, setHud] = useState<Hud>({
-    kittyHp: 150,
+    kittyHp: 168,
     oppHp: 168,
-    kittyMax: 150,
+    kittyMax: 168,
     oppMax: 168,
     cd: { nerf: 0, heal: 0, crit: 0 },
     mode: "intro",
@@ -156,6 +116,9 @@ export default function DuelGame(props: GameProps) {
       root.dataset.cdheal = cd.heal.toFixed(2);
       root.dataset.cdcrit = cd.crit.toFixed(2);
       root.dataset.round = String(matchIndex + 1);
+      root.dataset.hotwin = tune.hot.toFixed(2);
+      root.dataset.oppdmg = String(tune.oppDmg);
+      root.dataset.kittymax = String(tune.kittyMax);
     }
 
     function pushHud() {
@@ -192,6 +155,10 @@ export default function DuelGame(props: GameProps) {
       setEdgeText(`TYPE EDGE x${tune.typeEdge.toFixed(2)} · ${card.edge}`);
       setBanner("TOOLS RECHARGED");
       propsRef.current.pushChat("CHAT", `${card.opp.name} has this`, "chat");
+      if (next > 0) {
+        const cool = Math.max(12, propsRef.current.getSuspicion() * 0.4);
+        propsRef.current.coolSuspicion(cool);
+      }
       report();
       pushHud();
     }

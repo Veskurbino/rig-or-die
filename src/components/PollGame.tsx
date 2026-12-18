@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { GameProps } from "@/game/types";
+import { pollTune } from "@/game/balance";
 import { CUP_MINIMUM, clampEventScore, formatPts, streakMultiplier } from "@/game/luck";
 
 type Side = "opp" | "kitty";
@@ -56,6 +57,11 @@ type Live = {
   taintedChance: number;
   oppBias: number;
   botVotes: number;
+  botBaseSus: number;
+  botSpamSus: number;
+  botCooldown: number;
+  botReadyAt: number;
+  swingChance: number;
   sinceTrap: number;
   cursor: number;
   seq: number;
@@ -84,12 +90,13 @@ export default function PollGame(props: GameProps) {
   propsRef.current = props;
   const liveRef = useRef<Live | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
-  const [kitty, setKitty] = useState(42);
-  const [opp, setOpp] = useState(74);
-  const [left, setLeft] = useState(24);
+  const [kitty, setKitty] = useState(50);
+  const [opp, setOpp] = useState(60);
+  const [left, setLeft] = useState(32);
   const [now, setNow] = useState(0);
   const [poll, setPoll] = useState(1);
   const [note, setNote] = useState("Swing it over 50 before the clock dies.");
+  const [botWait, setBotWait] = useState(0);
 
   function sync(stamp: number) {
     const live = liveRef.current;
@@ -101,6 +108,7 @@ export default function PollGame(props: GameProps) {
     setPoll(live.pollIndex + 1);
     const remain = live.phase === "live" ? live.duration - (performance.now() - live.started) / 1000 : 0;
     setLeft(Math.max(0, remain));
+    setBotWait(Math.max(0, (live.botReadyAt - stamp) / 1000));
   }
 
   function rig(id: number) {
@@ -133,8 +141,10 @@ export default function PollGame(props: GameProps) {
     const live = liveRef.current;
     if (!live || live.stopped || live.phase !== "live") return;
     const stamp = Date.now();
+    if (stamp < live.botReadyAt) return;
+    live.botReadyAt = stamp + live.botCooldown;
     live.botTimes = live.botTimes.filter((t) => stamp - t < 8000);
-    const amount = 12 + live.botTimes.length * (18 + live.pollIndex * 4);
+    const amount = live.botBaseSus + live.botTimes.length * live.botSpamSus;
     live.botTimes.push(stamp);
     const name = BOTS[live.botCount % BOTS.length];
     live.botCount += 1;
@@ -161,24 +171,29 @@ export default function PollGame(props: GameProps) {
   useEffect(() => {
     const live: Live = {
       lines: [],
-      kitty: 42,
-      opp: 74,
+      kitty: 50,
+      opp: 60,
       pollIndex: 0,
       cleared: 0,
       pot: 0,
       phase: "live",
       started: performance.now(),
       spawnAt: performance.now() + 280,
-      duration: 24,
-      spawnEvery: 980,
-      oppVote: 4,
-      fuse: 4000,
-      rigSus: 2.2,
-      missSus: 12,
-      missPenalty: 12,
-      taintedChance: 0.16,
-      oppBias: 0.58,
-      botVotes: 18,
+      duration: 32,
+      spawnEvery: 1120,
+      oppVote: 3,
+      fuse: 5600,
+      rigSus: 1.3,
+      missSus: 7,
+      missPenalty: 8,
+      taintedChance: 0.12,
+      oppBias: 0.46,
+      botVotes: 22,
+      botBaseSus: 5.5,
+      botSpamSus: 7,
+      botCooldown: 900,
+      botReadyAt: 0,
+      swingChance: 0.12,
       sinceTrap: 0,
       cursor: 0,
       seq: 1,
@@ -204,27 +219,37 @@ export default function PollGame(props: GameProps) {
     }
 
     function begin(index: number) {
+      const tune = pollTune(index);
       live.pollIndex = index;
-      live.kitty = 42;
-      live.opp = 74 + index * 12;
+      live.kitty = tune.startKitty;
+      live.opp = tune.startOpp;
       live.lines = [];
       live.cursor = 0;
       live.sinceTrap = 0;
       live.botTimes = [];
-      live.duration = Math.max(20, 24 - index * 1.1);
-      live.spawnEvery = Math.max(520, 980 - index * 90);
-      live.oppVote = 4 + index * 2;
-      live.fuse = Math.max(2000, 4000 - index * 340);
-      live.rigSus = 2.2 + index * 0.85;
-      live.missSus = 12 + index * 3;
-      live.missPenalty = 12 + index * 4;
-      live.taintedChance = Math.min(0.42, 0.16 + index * 0.05);
-      live.oppBias = Math.min(0.74, 0.58 + index * 0.035);
-      live.botVotes = 18 + index * 6;
+      live.botReadyAt = 0;
+      live.duration = tune.duration;
+      live.spawnEvery = tune.spawnEvery;
+      live.oppVote = tune.oppVote;
+      live.fuse = tune.fuse;
+      live.rigSus = tune.rigSus;
+      live.missSus = tune.missSus;
+      live.missPenalty = tune.missPenalty;
+      live.taintedChance = tune.taintedChance;
+      live.oppBias = tune.oppBias;
+      live.botVotes = tune.botVotes;
+      live.botBaseSus = tune.botBaseSus;
+      live.botSpamSus = tune.botSpamSus;
+      live.botCooldown = tune.botCooldown;
+      live.swingChance = tune.swingChance;
       live.phase = "live";
       live.started = performance.now();
       live.spawnAt = live.started + 280;
       live.pending = null;
+      if (index > 0) {
+        const cool = Math.max(12, propsRef.current.getSuspicion() * 0.4);
+        propsRef.current.coolSuspicion(cool);
+      }
       setNote("Swing it over 50 before the clock dies.");
       report();
       sync(Date.now());
@@ -292,7 +317,7 @@ export default function PollGame(props: GameProps) {
       if (performance.now() >= live.spawnAt) {
         live.spawnAt += live.spawnEvery;
         const spec = nextSpec();
-        const swing = spec.side === "opp" && Math.random() < 0.22 + live.pollIndex * 0.04;
+        const swing = spec.side === "opp" && Math.random() < live.swingChance;
         const votes = spec.side === "opp" ? live.oppVote * (swing ? 2 : 1) : 2;
         const line: Line = {
           id: live.seq++,
@@ -328,6 +353,9 @@ export default function PollGame(props: GameProps) {
         root.dataset.timer = Math.ceil(Math.max(0, remain)).toString();
         root.dataset.bots = String(live.botCount);
         root.dataset.round = String(live.pollIndex + 1);
+        root.dataset.duration = live.duration.toFixed(1);
+        root.dataset.botvotes = String(live.botVotes);
+        root.dataset.oppvote = String(live.oppVote);
       }
       sync(stamp);
       if (remain <= 0) {
@@ -419,10 +447,10 @@ export default function PollGame(props: GameProps) {
         <div className="poll-help">
           <p>Click a rival line to slip in bro or bipod. AutoMod deletes it and pulls their vote.</p>
           <p>Fan lines that already say bro or bipod will nuke YOUR votes unless you click them first.</p>
-          <button type="button" data-testid="summon-bot" onClick={summon}>
-            SUMMON P-B-D BOT
+          <button type="button" data-testid="summon-bot" onClick={summon} disabled={botWait > 0}>
+            {botWait > 0 ? `BOT WAVE ${botWait.toFixed(1)}` : "SUMMON P-B-D BOT"}
           </button>
-          <small>Says Yo legend. Spam and chat notices.</small>
+          <small>Says Yo legend. A short cooldown keeps the wave readable. Spam still raises suspicion.</small>
         </div>
       </div>
     </div>

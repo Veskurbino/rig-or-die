@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { GameProps } from "@/game/types";
+import { wheelTune } from "@/game/balance";
 import { CUP_MINIMUM, clampEventScore, formatPts, streakMultiplier } from "@/game/luck";
 
 const TAU = Math.PI * 2;
@@ -75,15 +76,29 @@ export default function WheelGame(props: GameProps) {
     let nextChatter = 0;
     let asking = false;
     let pending: Choice | null = null;
-    let hardAfter = 0.95;
-    let hardHit = 12;
-    let hardRate = 18;
-    let softRate = 6;
+    let hardAfter = 1.28;
+    let hardHit = 5;
+    let hardRate = 7;
+    let softRate = 2.1;
+    let edgeForgive = 0.22;
+    let travelTurns = 0.82;
 
     function winnerIndex(value: number) {
       const slice = TAU / slices;
       const from0 = (((-value) % TAU) + TAU) % TAU;
       return Math.floor(from0 / slice + 1e-9) % slices;
+    }
+
+    function landedOnGold(value: number) {
+      const landed = winnerIndex(value);
+      if (targets.includes(landed)) return true;
+      if (edgeForgive <= 0) return false;
+      const slice = TAU / slices;
+      const from0 = (((-value) % TAU) + TAU) % TAU;
+      const pos = from0 / slice - landed;
+      if (pos < edgeForgive && targets.includes((landed - 1 + slices) % slices)) return true;
+      if (pos > 1 - edgeForgive && targets.includes((landed + 1) % slices)) return true;
+      return false;
     }
 
     function report() {
@@ -99,19 +114,21 @@ export default function WheelGame(props: GameProps) {
 
     function setup(next: number) {
       index = next;
-      slices = Math.min(20, 8 + next * 2);
-      const width = next === 0 ? 2 : 1;
-      targets = Array.from({ length: width }, (_, k) => (2 + k) % slices);
-      friction = 1.08 + next * 0.14;
-      soft = 1.35 + next * 0.18;
-      hardAfter = Math.max(0.48, 0.95 - next * 0.06);
-      hardHit = 12 + next * 4;
-      hardRate = 18 + next * 6;
-      softRate = 6 + next * 1.4;
+      const tune = wheelTune(next);
+      slices = tune.slices;
+      targets = Array.from({ length: tune.width }, (_, k) => (2 + k) % slices);
+      friction = tune.friction;
+      soft = tune.soft;
+      hardAfter = tune.hardAfter;
+      hardHit = tune.hardHit;
+      hardRate = tune.hardRate;
+      softRate = tune.softRate;
+      edgeForgive = tune.edgeForgive;
+      travelTurns = tune.travelTurns;
       const slice = TAU / slices;
-      const desiredFrom = (((2 * slice - 1.8 * slice) % TAU) + TAU) % TAU;
-      const travelMod = (((-desiredFrom) % TAU) + TAU) % TAU;
-      const travel = (1 + next * 0.22) * TAU + travelMod;
+      const missFrom = (((2 + tune.width + 1.35) * slice) % TAU + TAU) % TAU;
+      const travelMod = (((-missFrom) % TAU) + TAU) % TAU;
+      const travel = travelTurns * TAU + travelMod;
       omega = Math.sqrt(2 * friction * travel);
       rot = 0;
       held = 0;
@@ -256,8 +273,7 @@ export default function WheelGame(props: GameProps) {
         }
         if (omega < 0.05) {
           omega = 0;
-          const landed = winnerIndex(rot);
-          if (!targets.includes(landed)) {
+          if (!landedOnGold(rot)) {
             stopped = true;
             setBanner("MISSED THE GOLD");
             report();
@@ -272,11 +288,13 @@ export default function WheelGame(props: GameProps) {
             setBanner(clean > 0 ? `CLEAN GOLD +${formatPts(gain)}` : `KITTY WINS +${formatPts(gain)}`);
             propsRef.current.audioRef.current?.sfx("win");
             propsRef.current.pushChat("CHAT", clean > 0 ? "looked clean" : "that slowed weird", clean > 0 ? "good" : "alert");
+            const cool = Math.max(10, propsRef.current.getSuspicion() * 0.38);
+            propsRef.current.coolSuspicion(cool);
             report();
             if (cleared >= CUP_MINIMUM.wheel) offer();
             else {
               phase = "pause";
-              pauseUntil = now + 900;
+              pauseUntil = now + 1100;
             }
           }
         }
@@ -306,6 +324,10 @@ export default function WheelGame(props: GameProps) {
         root.dataset.slices = String(slices);
         root.dataset.target = targets.join(",");
         root.dataset.round = String(index + 1);
+        root.dataset.gold = String(targets.length);
+        root.dataset.softrate = softRate.toFixed(2);
+        root.dataset.hardafter = hardAfter.toFixed(2);
+        root.dataset.forgive = edgeForgive.toFixed(2);
       }
       if (speedRef.current) speedRef.current.style.width = `${Math.min(100, (omega / 14) * 100)}%`;
       brakeRef.current?.classList.toggle("lit", braking);

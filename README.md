@@ -1,6 +1,6 @@
 # Rig or Die
 
-A retro 16-bit arcade cabinet starring Kitty, a fan game for TheHealingWhisperer. Pick **Full Rig Run** to play all four events for one score, or **Practice** a single event.
+A retro 16-bit arcade cabinet starring Kitty, a fan game for TheHealingWhisperer. Pick **Full Rig Run** to play all four events for one score, or **Practice** a single event. After a Practice bank or bust, **PLAY AGAIN** (or **R**) restarts that same event immediately. **BACK TO HUB** still returns to event select.
 
 Events:
 
@@ -9,7 +9,7 @@ Events:
 3. **GOAL! Kick** — bend a sure goal wide, or curve a miss into the net.
 4. **Chat Poll Hijack** — swing the poll with censored-word sabotage and P-B-D bots.
 
-Each event has a cup minimum. Clear it, then bank the pot or push into a harder round with a bigger multiplier. Chat suspicion climbs inside the event. At 100%, or if a round fails, that event busts to 0. A Full Rig Run still plays the remaining events. If all four bust, the total is 0.
+Each event has a cup minimum. Cup rounds are tuned to be readable and beatable: wider wheel gold, longer duel hit flashes, a fakeout-free GOAL! Kick cup, and slower poll swings. Clear the cup, then bank the pot or push into a harder round with a bigger multiplier. Chat suspicion climbs inside the event, cools between rounds, and warns at 80%. At 100%, or if a round fails, that event busts to 0. A Full Rig Run still plays the remaining events and does not offer free retries. If all four bust, the total is 0.
 
 **Share Score Card** on a full-run result, a banked event, or a practice bust draws a 1080×600 pixel PNG. It shows Kitty in the MEOW outfit, the nickname (or `KITTY FAN`), the total, each event's banked score or `BUSTED`, the rounds or levels cleared (`R5`, `L3`), peak and final chat suspicion, and a stamp: `S-RANK: MASTER RIGGER`, `TOTALLY LEGIT`, `CHAT IS SUS`, or `BUSTED! RIGGED!`. Download it as `rig-or-die-score.png`, or copy the image when the browser allows it. No leaderboard is required.
 
