@@ -9,9 +9,9 @@ Events:
 3. **GOAL! Kick** — bend a sure goal wide, or curve a miss into the net.
 4. **Chat Poll Hijack** — swing the poll with censored-word sabotage and P-B-D bots.
 
-Chat suspicion is shared inside each event. At 100%, or if a required rig fails, the run is busted.
+Each event has a cup minimum. Clear it, then bank the pot or push into a harder round with a bigger multiplier. Chat suspicion climbs inside the event. At 100%, or if a round fails, that event busts to 0. A Full Rig Run still plays the remaining events. If all four bust, the total is 0.
 
-**Share Score Card** on a full-run result, a single-event clear, or a bust draws a 1080×600 pixel PNG. It shows Kitty in the MEOW outfit, the nickname (or `KITTY FAN`), the total, each event, peak and final chat suspicion, and a stamp: `S-RANK: MASTER RIGGER`, `TOTALLY LEGIT`, `CHAT IS SUS`, or `BUSTED! RIGGED!`. Download it as `rig-or-die-score.png`, or copy the image when the browser allows it. No leaderboard is required.
+**Share Score Card** on a full-run result, a banked event, or a practice bust draws a 1080×600 pixel PNG. It shows Kitty in the MEOW outfit, the nickname (or `KITTY FAN`), the total, each event's banked score or `BUSTED`, the rounds or levels cleared (`R5`, `L3`), peak and final chat suspicion, and a stamp: `S-RANK: MASTER RIGGER`, `TOTALLY LEGIT`, `CHAT IS SUS`, or `BUSTED! RIGGED!`. Download it as `rig-or-die-score.png`, or copy the image when the browser allows it. No leaderboard is required.
 
 The same client runs two ways:
 
@@ -40,13 +40,15 @@ Scores live in Postgres when `DATABASE_URL` is set (the build applies `migration
 
 `GET /api/scores` returns the top global runs and the top score for each event.
 
-`POST /api/scores` stores a nickname (1–16 letters, numbers, spaces, dots, or dashes), an integer total, the per-event breakdown, a cleared flag, and a timestamp.
+`POST /api/scores` stores a nickname (1–16 letters, numbers, spaces, dots, or dashes), an integer total, the per-event breakdown, optional round counts and bust flags, a cleared flag, and a timestamp. Each event score can reach 600000. The total can reach 2400000, which covers a deep push-your-luck run. Older clients may omit `rounds` and `busted`; those default to 0 and false. A busted event must score 0. `cleared` is only accepted when every event scored at least 500 and none busted.
 
 ```json
 {
   "nickname": "KITTY",
   "total": 21450,
   "events": { "wheel": 6800, "duel": 4600, "kick": 5550, "poll": 4500 },
+  "rounds": { "wheel": 3, "duel": 3, "kick": 2, "poll": 2 },
+  "busted": { "wheel": false, "duel": false, "kick": false, "poll": false },
   "cleared": true
 }
 ```
@@ -101,16 +103,35 @@ create table if not exists public.scores (
   cleared boolean not null default false,
   seeded boolean not null default false,
   created_at timestamptz not null default now(),
+  wheel_rounds integer not null default 0,
+  duel_rounds integer not null default 0,
+  kick_rounds integer not null default 0,
+  poll_rounds integer not null default 0,
+  wheel_busted boolean not null default false,
+  duel_busted boolean not null default false,
+  kick_busted boolean not null default false,
+  poll_busted boolean not null default false,
   constraint scores_nickname_len check (char_length(nickname) between 1 and 16),
   constraint scores_nickname_chars check (nickname ~ '^[A-Za-z0-9][A-Za-z0-9 ._-]*$'),
   constraint scores_parts check (
-    wheel between 0 and 20000
-    and duel between 0 and 20000
-    and kick between 0 and 20000
-    and poll between 0 and 20000
-    and total between 0 and 60000
+    wheel between 0 and 600000
+    and duel between 0 and 600000
+    and kick between 0 and 600000
+    and poll between 0 and 600000
+    and total between 0 and 2400000
     and total = wheel + duel + kick + poll
-    and (not cleared or (wheel >= 500 and duel >= 500 and kick >= 500 and poll >= 500))
+    and wheel_rounds between 0 and 99
+    and duel_rounds between 0 and 99
+    and kick_rounds between 0 and 99
+    and poll_rounds between 0 and 99
+    and (not wheel_busted or wheel = 0)
+    and (not duel_busted or duel = 0)
+    and (not kick_busted or kick = 0)
+    and (not poll_busted or poll = 0)
+    and (not cleared or (
+      wheel >= 500 and duel >= 500 and kick >= 500 and poll >= 500
+      and not wheel_busted and not duel_busted and not kick_busted and not poll_busted
+    ))
   )
 );
 
@@ -130,13 +151,51 @@ create policy "validated public scores can be inserted"
 
 grant select, insert on public.scores to anon, authenticated;
 
-insert into public.scores (nickname, total, wheel, duel, kick, poll, cleared, seeded)
+insert into public.scores (
+  nickname, total, wheel, duel, kick, poll, cleared, seeded,
+  wheel_rounds, duel_rounds, kick_rounds, poll_rounds
+)
 values
-  ('KITTY', 21450, 6800, 4600, 5550, 4500, true, true),
-  ('PeriodBehave', 16880, 5200, 4100, 4280, 3300, true, true),
-  ('PixelBiscuit', 14110, 4300, 3500, 3610, 2700, true, true),
-  ('TUNA', 12340, 3900, 2800, 3140, 2500, true, true),
-  ('YoLegend', 9020, 2600, 2100, 2420, 1900, false, true);
+  ('KITTY', 21450, 6800, 4600, 5550, 4500, true, true, 3, 3, 2, 2),
+  ('PeriodBehave', 16880, 5200, 4100, 4280, 3300, true, true, 3, 3, 2, 2),
+  ('PixelBiscuit', 14110, 4300, 3500, 3610, 2700, true, true, 3, 3, 2, 2),
+  ('TUNA', 12340, 3900, 2800, 3140, 2500, true, true, 3, 3, 2, 2),
+  ('YoLegend', 9020, 2600, 2100, 2420, 1900, false, true, 2, 2, 1, 1);
+```
+
+If the table already exists from the earlier script, add the push-your-luck columns and replace the score check. Old rows keep working: the new columns default to 0 rounds and not busted. The client also falls back to the original columns if a project has not run this upgrade yet.
+
+```sql
+alter table public.scores add column if not exists wheel_rounds integer not null default 0;
+alter table public.scores add column if not exists duel_rounds integer not null default 0;
+alter table public.scores add column if not exists kick_rounds integer not null default 0;
+alter table public.scores add column if not exists poll_rounds integer not null default 0;
+alter table public.scores add column if not exists wheel_busted boolean not null default false;
+alter table public.scores add column if not exists duel_busted boolean not null default false;
+alter table public.scores add column if not exists kick_busted boolean not null default false;
+alter table public.scores add column if not exists poll_busted boolean not null default false;
+
+alter table public.scores drop constraint if exists scores_parts;
+alter table public.scores add constraint scores_parts check (
+  wheel between 0 and 600000
+  and duel between 0 and 600000
+  and kick between 0 and 600000
+  and poll between 0 and 600000
+  and total between 0 and 2400000
+  and total = wheel + duel + kick + poll
+  and wheel_rounds between 0 and 99
+  and duel_rounds between 0 and 99
+  and kick_rounds between 0 and 99
+  and poll_rounds between 0 and 99
+  and (not wheel_busted or wheel = 0)
+  and (not duel_busted or duel = 0)
+  and (not kick_busted or kick = 0)
+  and (not poll_busted or poll = 0)
+  and (not cleared or (
+    wheel >= 500 and duel >= 500 and kick >= 500 and poll >= 500
+    and not wheel_busted and not duel_busted and not kick_busted and not poll_busted
+  ))
+);
 ```
 
 Public `SELECT` is open. Public `INSERT` is allowed only when `seeded` is false, and the table checks reject a nickname, a total, or a breakdown that does not match the arcade rules. There is no update or delete policy, so visitors cannot edit existing rows. The seed inserts run as the table owner and stay marked `seeded`.

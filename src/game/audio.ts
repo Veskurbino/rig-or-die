@@ -8,7 +8,8 @@ export type Sfx =
   | "win"
   | "sus"
   | "chat"
-  | "tick";
+  | "tick"
+  | "warn";
 
 const LEAD = [523.25, 659.25, 783.99, 659.25, 587.33, 523.25, 440, 392];
 const BASS = [130.81, 130.81, 164.81, 196, 174.61, 164.81, 146.83, 130.81];
@@ -85,11 +86,12 @@ export class ArcadeAudio {
       sus: [[196, 0.12, 0.05, "square"], [233, 0.14, 0.04, "square"]],
       chat: [[990, 0.04, 0.03, "square"]],
       tick: [[1480, 0.03, 0.025, "square"]],
+      warn: [[880, 0.07, 0.07, "square"], [220, 0.1, 0.08, "sawtooth"], [880, 0.08, 0.08, "square"], [1760, 0.16, 0.07, "square"]],
     };
     let when = t;
     for (const [freq, dur, gain, type] of notes[kind]) {
       this.tone(ctx, master, freq, when, dur, gain, type);
-      when += kind === "goal" || kind === "win" || kind === "heal" || kind === "bust" ? dur * 0.72 : 0;
+      when += kind === "goal" || kind === "win" || kind === "heal" || kind === "bust" || kind === "warn" ? dur * 0.72 : 0;
     }
   }
 
